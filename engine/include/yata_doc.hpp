@@ -52,6 +52,10 @@ private:
         bool is_deleted = false;
         LeafNode* leaf = nullptr;
         size_t leaf_idx = 0;
+        Block* parent_blk = nullptr;
+        bool side_left = false;
+        std::vector<Block*> left_children;
+        std::vector<Block*> right_children;
 
         ItemId end_id() const {
             return ItemId{id.client_id, id.clock + static_cast<uint32_t>(text.size() - 1)};
@@ -99,6 +103,7 @@ private:
     std::vector<std::unique_ptr<TreeNode>> nodes_pool_;
     TreeNode* root_ = nullptr;
     LeafNode* head_leaf_ = nullptr;
+    std::vector<Block*> root_children_;
     size_t total_blocks_ = 0;
     size_t total_active_chars_ = 0;
     size_t total_tombstone_chars_ = 0;
@@ -118,9 +123,12 @@ private:
     bool has_id(ItemId id) const;
     std::optional<uint32_t> first_missing_clock(uint64_t client_id, uint32_t start, uint32_t end) const;
 
-    size_t block_pos(const Block* b) const;
     Block* first_block() const;
+    Block* prev_block(const Block* b) const;
     Block* next_block(const Block* b) const;
+    static Block* leftmost_descendant(Block* b);
+    static Block* rightmost_descendant(Block* b);
+    static bool is_descendant(const Block* candidate, const Block* ancestor);
 
     void add_tree_delta(TreeNode* node, int64_t block_delta, int64_t active_delta);
     void insert_block_after(Block* prev, Block* new_blk);
