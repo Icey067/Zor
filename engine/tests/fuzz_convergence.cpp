@@ -1,0 +1,333 @@
+#include "binary_codec.hpp"
+#include "types.hpp"
+#include "yata_doc.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+
+using crdt::DocStats;
+using crdt::ItemId;
+using crdt::Operation;
+using crdt::StateVector;
+using crdt::YataDoc;
+
+struct TestRunner {
+    int passed = 0;
+    int failed = 0;
+
+    void check(bool cond, const char* expr, int line) {
+        if (!cond) {
+            std::cerr << "FAIL line " << line << ": " << expr << '\n';
+            ++failed;
+        }
+    }
+
+    template <typename Fn>
+    void run(const char* name, Fn&& fn) {
+        int before_failed = failed;
+        fn();
+        if (failed == before_failed) {
+            ++passed;
+            std::cout << "[PASS] " << name << '\n';
+        } else {
+            std::cout << "[FAIL] " << name << '\n';
+        }
+    }
+};
+
+#define CHECK(runner, cond) (runner).check((cond), #cond, __LINE__)
+
+void test_concurrent_insert_at_index_0(TestRunner& tr) {
+    std::vector<Operation> ops;
+    for (uint64_t cid = 1; cid <= 5; ++cid) {
+        YataDoc doc(cid);
+        std::string ch(1, static_cast<char>('A' + static_cast<int>(cid - 1)));
+        ops.push_back(doc.local_insert(0, ch));
+    }
+
+    std::mt19937_64 rng(42);
+    std::string expected = "ABCDE";
+    for (int trial = 0; trial < 20; ++trial) {
+        std::vector<Operation> shuffled = ops;
+        std::shuffle(shuffled.begin(), shuffled.end(), rng);
+        YataDoc replica(100 + static_cast<uint64_t>(trial));
+        for (const auto& op : shuffled) {
+            replica.integrate(op);
+        }
+        CHECK(tr, replica.get_text() == expected);
+        CHECK(tr, replica.get_stats().active_chars == 5);
+        CHECK(tr, replica.get_stats().pending_ops == 0);
+    }
+
+    YataDoc p1(1);
+    YataDoc p2(2);
+    Operation base = p1.local_insert(0, "Z");
+    p2.integrate(base);
+
+    Operation c1 = p1.local_insert(0, "1");
+    Operation c2 = p2.local_insert(0, "2");
+    p1.integrate(c2);
+    p2.integrate(c1);
+
+    CHECK(tr, p1.get_text() == "12Z");
+    CHECK(tr, p2.get_text() == "12Z");
+}
+
+void test_rle_split_and_tombstone(TestRunner& tr) {
+    YataDoc doc(1);
+    doc.local_insert(0, "a");
+    doc.local_insert(1, "b");
+    doc.local_insert(2, "c");
+    doc.local_insert(3, "d");
+    doc.local_insert(4, "e");
+
+    DocStats s1 = doc.get_stats();
+    CHECK(tr, doc.get_text() == "abcde");
+    CHECK(tr, s1.active_chars == 5);
+    CHECK(tr, s1.tombstone_chars == 0);
+    CHECK(tr, s1.block_count == 1);
+
+    doc.local_insert(2, "X");
+    DocStats s2 = doc.get_stats();
+    CHECK(tr, doc.get_text() == "abXcde");
+    CHECK(tr, s2.active_chars == 6);
+    CHECK(tr, s2.block_count == 3);
+
+    auto del_ops = doc.local_delete(4, 1);
+    CHECK(tr, del_ops.size() == 1);
+    DocStats s3 = doc.get_stats();
+    CHECK(tr, doc.get_text() == "abXce");
+    CHECK(tr, s3.active_chars == 5);
+    CHECK(tr, s3.tombstone_chars == 1);
+    CHECK(tr, s3.block_count == 5);
+
+    YataDoc peer2(2);
+    auto delta = crdt::codec::encode_delta(doc, peer2.get_state_vector());
+    CHECK(tr, crdt::codec::apply_delta(peer2, delta));
+    CHECK(tr, peer2.get_text() == "abXce");
+    CHECK(tr, peer2.get_stats().active_chars == 5);
+    CHECK(tr, peer2.get_state_vector() == doc.get_state_vector());
+}
+
+void test_binary_codec_roundtrip(TestRunner& tr) {
+    std::vector<uint64_t> vals{
+        0ULL,
+        1ULL,
+        127ULL,
+        128ULL,
+        16383ULL,
+        16384ULL,
+        std::numeric_limits<uint32_t>::max(),
+        std::numeric_limits<uint64_t>::max(),
+    };
+    for (uint64_t v : vals) {
+        std::vector<uint8_t> buf;
+        crdt::codec::write_varint_u64(buf, v);
+        std::span<const uint8_t> sp(buf);
+        uint64_t decoded = 0;
+        CHECK(tr, crdt::codec::read_varint_u64(sp, decoded));
+        CHECK(tr, decoded == v);
+        CHECK(tr, sp.empty());
+    }
+
+    StateVector sv;
+    sv.update(1, 0);
+    sv.update(9999999999ULL, 424242);
+    auto sv_bytes = crdt::codec::encode_state_vector(sv);
+    auto sv_dec = crdt::codec::decode_state_vector(sv_bytes);
+    CHECK(tr, sv_dec.has_value());
+    CHECK(tr, *sv_dec == sv);
+
+    Operation ins;
+    ins.kind = Operation::Kind::Insert;
+    ins.id = ItemId{77, 12};
+    ins.left_origin = ItemId{77, 11};
+    ins.right_origin = ItemId{88, 3};
+    ins.text = "hello_binary";
+    auto ins_bytes = crdt::codec::encode_operation(ins);
+    auto ins_dec = crdt::codec::decode_operation(ins_bytes);
+    CHECK(tr, ins_dec.has_value());
+    CHECK(tr, *ins_dec == ins);
+
+    Operation del;
+    del.kind = Operation::Kind::Delete;
+    del.id = ItemId{77, 5};
+    del.delete_len = 9;
+    auto del_bytes = crdt::codec::encode_operation(del);
+    auto del_dec = crdt::codec::decode_operation(del_bytes);
+    CHECK(tr, del_dec.has_value());
+    CHECK(tr, *del_dec == del);
+
+    std::span<const uint8_t> truncated(ins_bytes.data(), ins_bytes.size() - 1);
+    CHECK(tr, !crdt::codec::decode_operation(truncated).has_value());
+    YataDoc empty_doc(1);
+    CHECK(tr, !crdt::codec::apply_delta(empty_doc, truncated));
+}
+
+void test_pending_out_of_order_flush(TestRunner& tr) {
+    YataDoc producer(1);
+    Operation op0 = producer.local_insert(0, "a");
+    Operation op1 = producer.local_insert(1, "b");
+    Operation op2 = producer.local_insert(2, "c");
+    auto del_ops = producer.local_delete(1, 1);
+    CHECK(tr, del_ops.size() == 1);
+
+    YataDoc consumer(2);
+    CHECK(tr, !consumer.integrate(del_ops[0]));
+    CHECK(tr, !consumer.integrate(op2));
+    CHECK(tr, !consumer.integrate(op1));
+    CHECK(tr, consumer.get_stats().pending_ops == 3);
+
+    CHECK(tr, consumer.integrate(op0));
+    CHECK(tr, consumer.get_stats().pending_ops == 0);
+    CHECK(tr, consumer.get_text() == "ac");
+    CHECK(tr, consumer.get_stats().active_chars == 2);
+    CHECK(tr, consumer.get_stats().tombstone_chars == 1);
+}
+
+void test_fuzz_convergence_5_peers_100k_ops(TestRunner& tr) {
+    constexpr size_t kNumPeers = 5;
+    constexpr size_t kTotalOps = 100000;
+    std::mt19937_64 rng(0xC4D72026ULL);
+
+    std::vector<std::unique_ptr<YataDoc>> generators;
+    for (size_t i = 0; i < kNumPeers; ++i) {
+        generators.push_back(std::make_unique<YataDoc>(static_cast<uint64_t>(i + 1)));
+    }
+
+    std::vector<Operation> log_ops;
+    log_ops.reserve(kTotalOps + 512);
+    std::vector<std::vector<Operation>> peer_outboxes(kNumPeers);
+
+    size_t generated_ops = 0;
+    while (generated_ops < kTotalOps) {
+        size_t p = static_cast<size_t>(rng() % kNumPeers);
+        YataDoc& doc = *generators[p];
+        size_t active = doc.get_stats().active_chars;
+
+        if (active == 0 || (rng() % 100) < 72) {
+            size_t idx = active == 0 ? 0 : static_cast<size_t>(rng() % (active + 1));
+            size_t burst = (rng() % 5 == 0) ? static_cast<size_t>((rng() % 4) + 2) : 1;
+            std::string txt;
+            txt.reserve(burst);
+            for (size_t k = 0; k < burst; ++k) {
+                txt.push_back(static_cast<char>('a' + static_cast<int>(rng() % 26)));
+            }
+            Operation op = doc.local_insert(idx, txt);
+            log_ops.push_back(op);
+            for (size_t q = 0; q < kNumPeers; ++q) {
+                if (q != p) {
+                    peer_outboxes[q].push_back(op);
+                }
+            }
+            ++generated_ops;
+        } else {
+            size_t idx = static_cast<size_t>(rng() % active);
+            size_t max_len = std::min<size_t>(4, active - idx);
+            size_t len = static_cast<size_t>((rng() % max_len) + 1);
+            auto dels = doc.local_delete(idx, len);
+            for (const auto& d : dels) {
+                if (generated_ops >= kTotalOps) {
+                    break;
+                }
+                log_ops.push_back(d);
+                for (size_t q = 0; q < kNumPeers; ++q) {
+                    if (q != p) {
+                        peer_outboxes[q].push_back(d);
+                    }
+                }
+                ++generated_ops;
+            }
+        }
+
+        if ((generated_ops % 250) == 0) {
+            size_t target = static_cast<size_t>(rng() % kNumPeers);
+            auto& inbox = peer_outboxes[target];
+            if (!inbox.empty()) {
+                size_t take = std::min<size_t>(inbox.size(), static_cast<size_t>((rng() % 32) + 1));
+                for (size_t t = 0; t < take; ++t) {
+                    size_t pick = static_cast<size_t>(rng() % inbox.size());
+                    generators[target]->integrate(inbox[pick]);
+                    inbox[pick] = std::move(inbox.back());
+                    inbox.pop_back();
+                }
+            }
+        }
+    }
+
+    CHECK(tr, log_ops.size() == kTotalOps);
+
+    std::vector<std::unique_ptr<YataDoc>> peers;
+    for (size_t i = 0; i < kNumPeers; ++i) {
+        peers.push_back(std::make_unique<YataDoc>(static_cast<uint64_t>(1000 + i)));
+    }
+
+    for (size_t p = 0; p < kNumPeers; ++p) {
+        std::vector<Operation> delivery = log_ops;
+        size_t dup_count = kTotalOps / 10;
+        delivery.reserve(delivery.size() + dup_count);
+        for (size_t d = 0; d < dup_count; ++d) {
+            delivery.push_back(log_ops[static_cast<size_t>(rng() % log_ops.size())]);
+        }
+
+        std::shuffle(delivery.begin(), delivery.end(), rng);
+        if (p == 0) {
+            std::reverse(delivery.begin(), delivery.end());
+        }
+
+        for (const auto& op : delivery) {
+            peers[p]->integrate(op);
+        }
+
+        CHECK(tr, peers[p]->get_stats().pending_ops == 0);
+    }
+
+    const std::string reference_text = peers[0]->get_text();
+    const size_t reference_active = peers[0]->get_stats().active_chars;
+    const StateVector reference_sv = peers[0]->get_state_vector();
+
+    CHECK(tr, reference_text.size() == reference_active);
+    CHECK(tr, reference_active > 0);
+
+    for (size_t p = 1; p < kNumPeers; ++p) {
+        CHECK(tr, peers[p]->get_text() == reference_text);
+        CHECK(tr, peers[p]->get_stats().active_chars == reference_active);
+        CHECK(tr, peers[p]->get_state_vector() == reference_sv);
+    }
+
+    YataDoc delta_peer(2000);
+    auto delta = crdt::codec::encode_delta(*peers[0], delta_peer.get_state_vector());
+    CHECK(tr, crdt::codec::apply_delta(delta_peer, delta));
+    CHECK(tr, delta_peer.get_stats().pending_ops == 0);
+    CHECK(tr, delta_peer.get_text() == reference_text);
+    CHECK(tr, delta_peer.get_stats().active_chars == reference_active);
+    CHECK(tr, delta_peer.get_state_vector() == reference_sv);
+}
+
+}
+
+int main() {
+    auto start = std::chrono::steady_clock::now();
+    TestRunner tr;
+
+    tr.run("concurrent_insert_at_index_0", [&] { test_concurrent_insert_at_index_0(tr); });
+    tr.run("rle_split_and_tombstone", [&] { test_rle_split_and_tombstone(tr); });
+    tr.run("binary_codec_roundtrip", [&] { test_binary_codec_roundtrip(tr); });
+    tr.run("pending_out_of_order_flush", [&] { test_pending_out_of_order_flush(tr); });
+    tr.run("fuzz_convergence_5_peers_100k_ops", [&] { test_fuzz_convergence_5_peers_100k_ops(tr); });
+
+    auto end = std::chrono::steady_clock::now();
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
+
+    std::cout << "Summary: " << tr.passed << " passed, " << tr.failed << " failed in " << ms << " ms\n";
+    return tr.failed == 0 ? 0 : 1;
+}
