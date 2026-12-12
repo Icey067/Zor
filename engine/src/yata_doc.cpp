@@ -386,101 +386,25 @@ Operation YataDoc::local_insert(size_t index, std::string_view text) {
         index = total_active_chars_;
     }
 
-    Block* left_blk = nullptr;
-    Block* right_blk = nullptr;
-
-    if (index == 0) {
-        if (total_active_chars_ > 0) {
-            auto [blk, off] = find_by_active_index(0);
-            if (off > 0) {
-                blk = split_block(blk, off);
-            }
-            right_blk = blk;
-        }
-    } else if (index == total_active_chars_) {
-        auto [blk, off] = find_by_active_index(index - 1);
-        if (off + 1 < blk->text.size()) {
-            split_block(blk, off + 1);
-        }
-        left_blk = blk;
-    } else {
-        auto [blk, off] = find_by_active_index(index);
-        if (off > 0) {
-            Block* right_half = split_block(blk, off);
-            left_blk = blk;
-            right_blk = right_half;
-        } else {
-            right_blk = blk;
-            auto [lblk, loff] = find_by_active_index(index - 1);
-            if (loff + 1 < lblk->text.size()) {
-                split_block(lblk, loff + 1);
-            }
-            left_blk = lblk;
-        }
-    }
-
-    ItemId op_id{client_id_, next_local_clock_};
-    next_local_clock_ += static_cast<uint32_t>(text.size());
-
     std::optional<ItemId> left_origin;
-    if (left_blk != nullptr) {
-        left_origin = left_blk->end_id();
-    }
-    std::optional<ItemId> right_origin;
-    if (right_blk != nullptr) {
-        right_origin = right_blk->id;
+    if (index > 0) {
+        auto [lblk, loff] = find_by_active_index(index - 1);
+        left_origin = ItemId{lblk->id.client_id, lblk->id.clock + static_cast<uint32_t>(loff)};
     }
 
-    op.id = op_id;
+    std::optional<ItemId> right_origin;
+    if (index < total_active_chars_) {
+        auto [rblk, roff] = find_by_active_index(index);
+        right_origin = ItemId{rblk->id.client_id, rblk->id.clock + static_cast<uint32_t>(roff)};
+    }
+
+    op.id = ItemId{client_id_, next_local_clock_};
+    next_local_clock_ += static_cast<uint32_t>(text.size());
     op.left_origin = left_origin;
     op.right_origin = right_origin;
     op.text.assign(text);
 
-    bool can_coalesce = false;
-    if (left_blk != nullptr &&
-        left_blk->id.client_id == client_id_ &&
-        !left_blk->is_deleted &&
-        left_blk->id.clock + left_blk->text.size() == op_id.clock) {
-        Block* adj = next_block(left_blk);
-        if (adj == right_blk) {
-            if (!left_blk->right_origin.has_value() && !right_origin.has_value()) {
-                can_coalesce = true;
-            } else if (left_blk->right_origin.has_value() && right_origin.has_value() &&
-                       *left_blk->right_origin == *right_origin) {
-                can_coalesce = true;
-            }
-        }
-    }
-
-    if (can_coalesce) {
-        left_blk->text.append(text);
-        total_active_chars_ += text.size();
-        add_tree_delta(left_blk->leaf, 0, static_cast<int64_t>(text.size()));
-    } else {
-        Block* new_blk = allocate_block(op_id, left_origin, right_origin, op.text, false);
-        client_blocks_[client_id_].emplace(op_id.clock, new_blk);
-        Block* prev_for_tree = left_blk;
-        if (prev_for_tree == nullptr && right_blk != nullptr) {
-            Block* first = first_block();
-            if (first != right_blk) {
-                Block* cur = first;
-                while (cur != nullptr && next_block(cur) != right_blk) {
-                    cur = next_block(cur);
-                }
-                prev_for_tree = cur;
-            }
-        } else if (left_blk == nullptr && right_blk == nullptr) {
-            Block* cur = first_block();
-            while (cur != nullptr && next_block(cur) != nullptr) {
-                cur = next_block(cur);
-            }
-            prev_for_tree = cur;
-        }
-        insert_block_after(prev_for_tree, new_blk);
-        total_active_chars_ += text.size();
-    }
-
-    advance_state_vector(client_id_);
+    integrate(op);
     return op;
 }
 
