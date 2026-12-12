@@ -28,6 +28,10 @@ YataDoc::Block* YataDoc::allocate_block(
         is_deleted,
         nullptr,
         0,
+        nullptr,
+        false,
+        {},
+        {},
     });
     return &blocks_pool_.back();
 }
@@ -129,22 +133,6 @@ std::optional<uint32_t> YataDoc::first_missing_clock(uint64_t client_id, uint32_
     return std::nullopt;
 }
 
-size_t YataDoc::block_pos(const Block* b) const {
-    size_t pos = b->leaf_idx;
-    const TreeNode* cur = b->leaf;
-    while (cur->parent != nullptr) {
-        const InternalNode* parent = cur->parent;
-        for (size_t i = 0; i < parent->children.size(); ++i) {
-            if (parent->children[i] == cur) {
-                break;
-            }
-            pos += parent->block_counts[i];
-        }
-        cur = parent;
-    }
-    return pos;
-}
-
 YataDoc::Block* YataDoc::first_block() const {
     LeafNode* leaf = head_leaf_;
     while (leaf != nullptr) {
@@ -152,6 +140,23 @@ YataDoc::Block* YataDoc::first_block() const {
             return leaf->blocks.front();
         }
         leaf = leaf->next;
+    }
+    return nullptr;
+}
+
+YataDoc::Block* YataDoc::prev_block(const Block* b) const {
+    if (b == nullptr) {
+        return nullptr;
+    }
+    if (b->leaf_idx > 0) {
+        return b->leaf->blocks[b->leaf_idx - 1];
+    }
+    LeafNode* pl = b->leaf->prev;
+    while (pl != nullptr) {
+        if (!pl->blocks.empty()) {
+            return pl->blocks.back();
+        }
+        pl = pl->prev;
     }
     return nullptr;
 }
@@ -172,6 +177,31 @@ YataDoc::Block* YataDoc::next_block(const Block* b) const {
         next_leaf = next_leaf->next;
     }
     return nullptr;
+}
+
+YataDoc::Block* YataDoc::leftmost_descendant(Block* b) {
+    while (!b->left_children.empty()) {
+        b = b->left_children.front();
+    }
+    return b;
+}
+
+YataDoc::Block* YataDoc::rightmost_descendant(Block* b) {
+    while (!b->right_children.empty()) {
+        b = b->right_children.back();
+    }
+    return b;
+}
+
+bool YataDoc::is_descendant(const Block* candidate, const Block* ancestor) {
+    const Block* cur = candidate;
+    while (cur != nullptr) {
+        if (cur == ancestor) {
+            return true;
+        }
+        cur = cur->parent_blk;
+    }
+    return false;
 }
 
 void YataDoc::add_tree_delta(TreeNode* node, int64_t block_delta, int64_t active_delta) {
@@ -333,6 +363,15 @@ YataDoc::Block* YataDoc::split_block(Block* b, size_t offset) {
         std::move(right_text),
         b->is_deleted
     );
+    right_blk->parent_blk = b;
+    right_blk->side_left = false;
+    right_blk->right_children = std::move(b->right_children);
+    for (Block* child : right_blk->right_children) {
+        child->parent_blk = right_blk;
+    }
+    b->right_children.clear();
+    b->right_children.push_back(right_blk);
+
     client_blocks_[right_id.client_id].emplace(right_id.clock, right_blk);
 
     size_t moved_active = right_blk->active_len();
@@ -557,52 +596,68 @@ bool YataDoc::integrate_insert(
         right_blk = rblk;
     }
 
-    int64_t left_pos = left_blk != nullptr ? static_cast<int64_t>(block_pos(left_blk)) : -1;
-    uint32_t left_off = left_blk != nullptr ? static_cast<uint32_t>(left_blk->text.size() - 1) : 0;
-    std::pair<int64_t, uint32_t> item_left_key{left_pos, left_off};
-
-    Block* dest_after = left_blk;
-    bool scanning = false;
-    Block* cur = left_blk != nullptr ? next_block(left_blk) : first_block();
-
-    while (cur != nullptr && cur != right_blk) {
-        std::pair<int64_t, uint32_t> o_left_key{-1, 0};
-        if (cur->left_origin.has_value()) {
-            auto [ol_blk, ol_off] = find_block_at(*cur->left_origin);
-            o_left_key = {static_cast<int64_t>(block_pos(ol_blk)), static_cast<uint32_t>(ol_off)};
-        }
-        if (o_left_key < item_left_key) {
-            break;
-        }
-        if (o_left_key == item_left_key) {
-            if (cur->id < effective.id) {
-                scanning = false;
-            } else {
-                scanning = true;
-            }
-        }
-        if (!scanning) {
-            dest_after = cur;
-        }
-        cur = next_block(cur);
+    Block* parent_blk = nullptr;
+    bool side_left = false;
+    if (left_blk == nullptr && right_blk == nullptr) {
+        parent_blk = nullptr;
+        side_left = false;
+    } else if (left_blk != nullptr && right_blk == nullptr) {
+        parent_blk = left_blk;
+        side_left = false;
+    } else if (left_blk == nullptr && right_blk != nullptr) {
+        parent_blk = right_blk;
+        side_left = true;
+    } else if (is_descendant(right_blk, left_blk)) {
+        parent_blk = right_blk;
+        side_left = true;
+    } else {
+        parent_blk = left_blk;
+        side_left = false;
     }
 
     bool can_coalesce = false;
-    if (dest_after != nullptr &&
-        dest_after->id.client_id == effective.id.client_id &&
-        !dest_after->is_deleted &&
-        dest_after->id.clock + dest_after->text.size() == effective.id.clock &&
+    if (parent_blk == left_blk &&
+        !side_left &&
+        left_blk != nullptr &&
+        left_blk->id.client_id == effective.id.client_id &&
+        !left_blk->is_deleted &&
+        left_blk->id.clock + left_blk->text.size() == effective.id.clock &&
         effective.left_origin.has_value() &&
-        *effective.left_origin == dest_after->end_id() &&
-        dest_after->right_origin == effective.right_origin) {
+        *effective.left_origin == left_blk->end_id() &&
+        left_blk->right_origin == effective.right_origin &&
+        left_blk->right_children.empty()) {
         can_coalesce = true;
     }
 
     if (can_coalesce) {
-        dest_after->text.append(effective.text);
+        left_blk->text.append(effective.text);
         total_active_chars_ += effective.text.size();
-        add_tree_delta(dest_after->leaf, 0, static_cast<int64_t>(effective.text.size()));
+        add_tree_delta(left_blk->leaf, 0, static_cast<int64_t>(effective.text.size()));
     } else {
+        std::vector<Block*>& siblings = parent_blk == nullptr
+            ? root_children_
+            : (side_left ? parent_blk->left_children : parent_blk->right_children);
+
+        auto pos_it = std::lower_bound(
+            siblings.begin(),
+            siblings.end(),
+            effective.id,
+            [](const Block* a, const ItemId& id) { return a->id < id; }
+        );
+
+        Block* dest_after = nullptr;
+        if (pos_it != siblings.begin()) {
+            Block* prev_sib = *std::prev(pos_it);
+            dest_after = rightmost_descendant(prev_sib);
+        } else if (parent_blk == nullptr) {
+            dest_after = nullptr;
+        } else if (side_left) {
+            Block* anchor = siblings.empty() ? parent_blk : leftmost_descendant(siblings.front());
+            dest_after = prev_block(anchor);
+        } else {
+            dest_after = parent_blk;
+        }
+
         Block* new_blk = allocate_block(
             effective.id,
             effective.left_origin,
@@ -610,6 +665,9 @@ bool YataDoc::integrate_insert(
             effective.text,
             false
         );
+        new_blk->parent_blk = parent_blk;
+        new_blk->side_left = side_left;
+        siblings.insert(pos_it, new_blk);
         client_blocks_[effective.id.client_id].emplace(effective.id.clock, new_blk);
         insert_block_after(dest_after, new_blk);
         total_active_chars_ += effective.text.size();
