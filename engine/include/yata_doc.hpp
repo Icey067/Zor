@@ -42,6 +42,7 @@ public:
 
 private:
     struct LeafNode;
+    struct InternalNode;
 
     struct Block {
         ItemId id{};
@@ -63,7 +64,7 @@ private:
 
     struct TreeNode {
         bool is_leaf = true;
-        struct InternalNode* parent = nullptr;
+        InternalNode* parent = nullptr;
         virtual ~TreeNode() = default;
     };
 
