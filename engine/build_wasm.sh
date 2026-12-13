@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if ! command -v em++ >/dev/null 2>&1; then
+  if [ -f /etc/profile.d/emscripten.sh ]; then
+    source /etc/profile.d/emscripten.sh
+  elif [ -x /usr/lib/emscripten/em++ ]; then
+    export PATH="/usr/lib/emscripten:$PATH"
+  fi
+fi
+
 mkdir -p web/src/worker/wasm
 
 em++ \
