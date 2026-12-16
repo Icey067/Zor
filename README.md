@@ -1,4 +1,4 @@
-# Zorv (`crdt-studio`)
+# Zorv (CRDT STUDIO)
 
 Local-first peer-to-peer collaborative code and Markdown studio.
 
@@ -9,8 +9,6 @@ Local-first peer-to-peer collaborative code and Markdown studio.
 - **Pure C++20 Engine**: Core CRDT engine in `engine/` with zero web or browser dependencies, compiled to WebAssembly via Emscripten with ES6 module output.
 - **Compact Binary Wire Format**: Custom varint/little-endian binary encoding for operations and State Vectors (no JSON over the wire for edits or synchronization payloads).
 - **Strict Quality Gates**: Clean, uncommented C++20 code compiled with `-Wall -Wextra -Werror`, mandatory property-based fuzz testing prior to UI work, and phase-gated verification.
-
-See [GEMINI.md](./GEMINI.md) for the complete list of engineering constraints.
 
 ## Repository Layout
 
