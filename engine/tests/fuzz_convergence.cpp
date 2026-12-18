@@ -1,6 +1,10 @@
 #include "binary_codec.hpp"
+#include "marks.hpp"
 #include "types.hpp"
+#include "undo_manager.hpp"
 #include "yata_doc.hpp"
+#include "zorv_list.hpp"
+#include "zorv_map.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -367,6 +371,132 @@ void test_evil_inputs_and_idempotency(TestRunner& tr) {
     CHECK(tr, safe_doc.get_text().empty());
 }
 
+void test_multi_peer_undo_redo_convergence(TestRunner& tr) {
+    YataDoc p1(1);
+    YataDoc p2(2);
+    crdt::UndoManager u1(p1);
+    crdt::UndoManager u2(p2);
+
+    Operation base = u1.local_insert(0, "hello");
+    CHECK(tr, p2.integrate(base));
+
+    Operation p2_ins = u2.local_insert(2, "WORLD");
+    CHECK(tr, p1.integrate(p2_ins));
+    CHECK(tr, p1.get_text() == "heWORLDllo");
+    CHECK(tr, p2.get_text() == "heWORLDllo");
+
+    CHECK(tr, u1.can_undo());
+    auto undo1 = u1.undo();
+    CHECK(tr, !undo1.empty());
+    CHECK(tr, p1.get_text() == "WORLD");
+    for (const auto& op : undo1) {
+        p2.integrate(op);
+    }
+    CHECK(tr, p2.get_text() == "WORLD");
+
+    CHECK(tr, u1.can_redo());
+    auto redo1 = u1.redo();
+    CHECK(tr, !redo1.empty());
+    CHECK(tr, p1.get_text() == "heWORLDllo");
+    for (const auto& op : redo1) {
+        p2.integrate(op);
+    }
+    CHECK(tr, p2.get_text() == "heWORLDllo");
+
+    auto del2 = u2.local_delete(2, 5);
+    for (const auto& op : del2) {
+        p1.integrate(op);
+    }
+    CHECK(tr, p1.get_text() == "hello");
+    CHECK(tr, p2.get_text() == "hello");
+
+    auto undo2 = u2.undo();
+    for (const auto& op : undo2) {
+        p1.integrate(op);
+    }
+    CHECK(tr, p1.get_text() == "heWORLDllo");
+    CHECK(tr, p2.get_text() == "heWORLDllo");
+}
+
+void test_zorv_map_and_list(TestRunner& tr) {
+    crdt::ZorvMap m1(1);
+    crdt::ZorvMap m2(2);
+
+    m1.set("title", "Draft");
+    m2.set("title", "Final");
+    m1.set("theme", "dark");
+    m2.erase("theme");
+
+    auto d1 = crdt::codec::encode_map_delta(m1);
+    auto d2 = crdt::codec::encode_map_delta(m2);
+    CHECK(tr, crdt::codec::apply_map_delta(m1, d2));
+    CHECK(tr, crdt::codec::apply_map_delta(m2, d1));
+
+    CHECK(tr, m1.get("title") == m2.get("title"));
+    CHECK(tr, m1.get("title").value_or("") == "Final");
+    CHECK(tr, !m1.has("theme"));
+    CHECK(tr, !m2.has("theme"));
+
+    crdt::ZorvList l1(1);
+    crdt::ZorvList l2(2);
+    l1.insert(0, "alpha");
+    l1.insert(1, "gamma");
+    auto ld1 = crdt::codec::encode_list_delta(l1);
+    CHECK(tr, crdt::codec::apply_list_delta(l2, ld1));
+
+    l1.insert(1, "beta");
+    l2.insert(1, "BETA");
+    auto ld1_b = crdt::codec::encode_list_delta(l1);
+    auto ld2_b = crdt::codec::encode_list_delta(l2);
+    CHECK(tr, crdt::codec::apply_list_delta(l1, ld2_b));
+    CHECK(tr, crdt::codec::apply_list_delta(l2, ld1_b));
+    CHECK(tr, l1.items() == l2.items());
+    CHECK(tr, l1.size() == 4);
+}
+
+void test_rich_text_marks(TestRunner& tr) {
+    YataDoc p1(1);
+    Operation ins = p1.local_insert(0, "abcdef");
+    crdt::MarkSet ms1(1);
+    ms1.add_mark(ItemId{ins.id.client_id, 1}, ItemId{ins.id.client_id, 4}, "bold", "true");
+
+    p1.local_insert(0, "XX");
+    p1.local_delete(3, 1);
+
+    auto spans = ms1.resolve(p1);
+    CHECK(tr, spans.size() == 1);
+    CHECK(tr, spans[0].attr == "bold");
+    CHECK(tr, spans[0].start_index == 3);
+    CHECK(tr, spans[0].end_index == 6);
+
+    crdt::MarkSet ms2(2);
+    auto mbytes = crdt::codec::encode_marks_delta(ms1);
+    CHECK(tr, crdt::codec::apply_marks_delta(ms2, mbytes));
+    CHECK(tr, ms2.resolve(p1) == spans);
+}
+
+void test_compact_snapshot_pruning(TestRunner& tr) {
+    YataDoc doc(1);
+    doc.local_insert(0, "hello ");
+    doc.local_insert(6, "temporary ");
+    doc.local_insert(16, "world");
+    doc.local_delete(6, 10);
+
+    DocStats before = doc.get_stats();
+    CHECK(tr, doc.get_text() == "hello world");
+    CHECK(tr, before.tombstone_chars == 10);
+
+    std::vector<uint8_t> snap = doc.compact_snapshot();
+    YataDoc restored(2);
+    CHECK(tr, restored.apply_compact_snapshot(snap));
+
+    DocStats after = restored.get_stats();
+    CHECK(tr, restored.get_text() == "hello world");
+    CHECK(tr, after.tombstone_chars == 0);
+    CHECK(tr, after.active_chars == 11);
+    CHECK(tr, restored.get_state_vector() == doc.get_state_vector());
+}
+
 }
 
 int main() {
@@ -379,6 +509,10 @@ int main() {
     tr.run("pending_out_of_order_flush", [&] { test_pending_out_of_order_flush(tr); });
     tr.run("fuzz_convergence_5_peers_100k_ops", [&] { test_fuzz_convergence_5_peers_100k_ops(tr); });
     tr.run("evil_inputs_and_idempotency", [&] { test_evil_inputs_and_idempotency(tr); });
+    tr.run("multi_peer_undo_redo_convergence", [&] { test_multi_peer_undo_redo_convergence(tr); });
+    tr.run("zorv_map_and_list", [&] { test_zorv_map_and_list(tr); });
+    tr.run("rich_text_marks", [&] { test_rich_text_marks(tr); });
+    tr.run("compact_snapshot_pruning", [&] { test_compact_snapshot_pruning(tr); });
 
     auto end = std::chrono::steady_clock::now();
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
