@@ -58,16 +58,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            signaling/package-lock.json
+
+      - name: Install root workspace dependencies
+        run: npm ci
+
+      - name: Build workspace packages in topological order
+        run: |
+          npm run build --workspace=@zorv/core
+          npm run build --workspace=@zorv/codemirror
+          npm run build --workspace=@zorv/cli
+
+      - name: Typecheck all workspace packages & web/
+        run: npm run typecheck
+
+      - name: Build web/
+        run: npm run build --workspace=crdt-studio-web
 
       - name: Typecheck & build signaling/
         working-directory: signaling
-        run: |
-          npm ci
-          npx tsc --noEmit
-          npm run build
-
-      - name: Typecheck & build web/
-        working-directory: web
         run: |
           npm ci
           npx tsc --noEmit
