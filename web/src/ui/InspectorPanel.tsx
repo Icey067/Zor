@@ -18,6 +18,7 @@ interface InspectorPanelProps {
   onForceResync: () => void;
   stats: DocStats;
   trafficLog: TrafficEvent[];
+  e2eeActive: boolean;
 }
 
 function formatKindTag(kind: TrafficEvent['kind']): { label: string; cls: string } {
@@ -54,6 +55,7 @@ export function InspectorPanel({
   onForceResync,
   stats,
   trafficLog,
+  e2eeActive,
 }: InspectorPanelProps) {
   if (!open) {
     return null;
@@ -90,6 +92,10 @@ export function InspectorPanel({
           <span className={`conn-badge ${badgeClass}`}>
             <span className="conn-badge-dot" />
             {badgeLabel}
+          </span>
+          <span className={`conn-badge ${e2eeActive ? 'conn-webrtc' : 'conn-offline'}`}>
+            <span className="conn-badge-dot" />
+            {e2eeActive ? 'AES-256-GCM Zero-Knowledge' : 'E2EE Key Missing'}
           </span>
         </div>
 
