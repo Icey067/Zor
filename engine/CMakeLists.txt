@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(crdt_engine STATIC
     src/yata_doc.cpp
     src/binary_codec.cpp
+    src/undo_manager.cpp
 )
 
 target_include_directories(crdt_engine PUBLIC
