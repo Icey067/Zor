@@ -313,6 +313,60 @@ void test_fuzz_convergence_5_peers_100k_ops(TestRunner& tr) {
     CHECK(tr, delta_peer.get_state_vector() == reference_sv);
 }
 
+void test_evil_inputs_and_idempotency(TestRunner& tr) {
+    YataDoc producer(1);
+    Operation ins_op = producer.local_insert(0, "hello_world");
+    auto del_ops = producer.local_delete(5, 4);
+    CHECK(tr, del_ops.size() == 1);
+    CHECK(tr, producer.get_text() == "hellold");
+
+    YataDoc consumer(2);
+    CHECK(tr, !consumer.integrate(del_ops[0]));
+    CHECK(tr, consumer.get_stats().pending_ops == 1);
+    CHECK(tr, consumer.integrate(ins_op));
+    CHECK(tr, consumer.get_stats().pending_ops == 0);
+    CHECK(tr, consumer.get_text() == "hellold");
+    CHECK(tr, consumer.get_stats().active_chars == 7);
+    CHECK(tr, consumer.get_stats().tombstone_chars == 4);
+
+    auto full_delta = crdt::codec::encode_delta(producer, StateVector{});
+    YataDoc idem_peer(3);
+    CHECK(tr, crdt::codec::apply_delta(idem_peer, full_delta));
+    const std::string text_once = idem_peer.get_text();
+    const DocStats stats_once = idem_peer.get_stats();
+    const StateVector sv_once = idem_peer.get_state_vector();
+
+    CHECK(tr, crdt::codec::apply_delta(idem_peer, full_delta));
+    CHECK(tr, crdt::codec::apply_delta(idem_peer, full_delta));
+    CHECK(tr, idem_peer.get_text() == text_once);
+    CHECK(tr, idem_peer.get_stats().active_chars == stats_once.active_chars);
+    CHECK(tr, idem_peer.get_stats().tombstone_chars == stats_once.tombstone_chars);
+    CHECK(tr, idem_peer.get_stats().block_count == stats_once.block_count);
+    CHECK(tr, idem_peer.get_state_vector() == sv_once);
+
+    YataDoc safe_doc(4);
+    std::vector<uint8_t> empty_buf;
+    CHECK(tr, !crdt::codec::apply_delta(safe_doc, empty_buf));
+
+    std::vector<uint8_t> one_byte{0xFF};
+    CHECK(tr, !crdt::codec::apply_delta(safe_doc, one_byte));
+
+    std::vector<uint8_t> bad_varint{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01};
+    CHECK(tr, !crdt::codec::apply_delta(safe_doc, bad_varint));
+
+    for (size_t cut = 0; cut < full_delta.size(); ++cut) {
+        std::span<const uint8_t> prefix(full_delta.data(), cut);
+        YataDoc scratch(5);
+        CHECK(tr, !crdt::codec::apply_delta(scratch, prefix));
+    }
+
+    std::vector<uint8_t> trailing = full_delta;
+    trailing.push_back(0x42);
+    YataDoc trailing_doc(6);
+    CHECK(tr, !crdt::codec::apply_delta(trailing_doc, trailing));
+    CHECK(tr, safe_doc.get_text().empty());
+}
+
 }
 
 int main() {
@@ -324,6 +378,7 @@ int main() {
     tr.run("binary_codec_roundtrip", [&] { test_binary_codec_roundtrip(tr); });
     tr.run("pending_out_of_order_flush", [&] { test_pending_out_of_order_flush(tr); });
     tr.run("fuzz_convergence_5_peers_100k_ops", [&] { test_fuzz_convergence_5_peers_100k_ops(tr); });
+    tr.run("evil_inputs_and_idempotency", [&] { test_evil_inputs_and_idempotency(tr); });
 
     auto end = std::chrono::steady_clock::now();
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
