@@ -1,0 +1,15 @@
+{
+  "name": "zorv-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "packages/core",
+    "packages/codemirror",
+    "packages/cli",
+    "web"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@zorv/core && npm run build --workspace=@zorv/codemirror && npm run build --workspace=@zorv/cli && npm run build --workspace=crdt-studio-web",
+    "typecheck": "npm run typecheck --workspace=@zorv/core && npm run typecheck --workspace=@zorv/codemirror && npm run typecheck --workspace=@zorv/cli && npm run typecheck --workspace=crdt-studio-web"
+  }
+}
