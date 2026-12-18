@@ -77,20 +77,58 @@ jobs:
       - name: Typecheck all workspace packages & web/
         run: npm run typecheck
 
-      - name: Run @zorv/core and web/ tests
+      - name: Run all workspace & web tests
         run: |
           npm run test --workspace=@zorv/core
+          npm run test --workspace=@zorv/codemirror
+          npm run test --workspace=@zorv/cli
+          npm run test --workspace=@zorv/mcp
+          npm run test --workspace=@zorv/adapters
           npm run test --workspace=crdt-studio-web
 
       - name: Build web/
         run: npm run build --workspace=crdt-studio-web
 
-      - name: Typecheck & build signaling/
+      - name: Typecheck, build & test signaling/
         working-directory: signaling
         run: |
           npm ci
           npx tsc --noEmit
           npm run build
+          npm test
+
+  e2e:
+    name: Playwright Browser E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies & build web
+        run: |
+          npm ci
+          npm run build --workspace=@zorv/core
+          npm run build --workspace=@zorv/codemirror
+          npm run build --workspace=crdt-studio-web
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E tests
+        run: npx playwright test
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
 
   bindings:
     name: Python & Go Native Bindings
