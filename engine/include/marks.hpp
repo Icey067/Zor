@@ -116,6 +116,20 @@ public:
         return out;
     }
 
+    size_t prune_missing(const YataDoc& doc) {
+        size_t removed = 0;
+        for (auto it = marks_.begin(); it != marks_.end();) {
+            if (!doc.index_of_item(it->second.start).has_value() ||
+                !doc.index_of_item(it->second.end).has_value()) {
+                it = marks_.erase(it);
+                ++removed;
+            } else {
+                ++it;
+            }
+        }
+        return removed;
+    }
+
     std::vector<MarkOp> all_ops() const {
         std::vector<MarkOp> out;
         out.reserve(marks_.size());
