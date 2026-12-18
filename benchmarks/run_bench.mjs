@@ -157,11 +157,12 @@ function runTraceAWasm() {
   doc.destroy();
 
   latencies.sort();
-  // Estimate in-memory CRDT footprint: WASM linear memory growth if any, else blockCount * 64 + rawBytes
-  const estMemBytes = memAfter > memBefore ? memAfter - memBefore : stats.blockCount * 128 + stats.rawBytes;
+  const structBytes = stats.blockCount * 128 + stats.rawBytes;
+  const allocBytes = Math.max(0, memAfter - memBefore);
   return {
     opsPerSec: N / (elapsedMs / 1000),
-    bytesPerChar: estMemBytes / N,
+    structBytesPerChar: structBytes / N,
+    allocBytesPerChar: allocBytes / N,
     wireBytes: fullDelta.byteLength,
     p99Ms: percentile(latencies, 0.99),
     elapsedMs,
@@ -195,7 +196,8 @@ function runTraceAYjs() {
   latencies.sort();
   return {
     opsPerSec: N / (elapsedMs / 1000),
-    bytesPerChar: heapDelta / N,
+    structBytesPerChar: wireBytes / N,
+    allocBytesPerChar: heapDelta / N,
     wireBytes,
     p99Ms: percentile(latencies, 0.99),
     elapsedMs,
@@ -234,10 +236,12 @@ function runTraceBWasm() {
   doc.destroy();
 
   insertLatencies.sort((a, b) => a - b);
-  const estMemBytes = memAfter > memBefore ? memAfter - memBefore : stats.blockCount * 128 + stats.rawBytes;
+  const structBytes = stats.blockCount * 128 + stats.rawBytes;
+  const allocBytes = Math.max(0, memAfter - memBefore);
   return {
     opsPerSec: N / (elapsedMs / 1000),
-    bytesPerChar: estMemBytes / Math.max(1, currentLen),
+    structBytesPerChar: structBytes / Math.max(1, currentLen),
+    allocBytesPerChar: allocBytes / Math.max(1, currentLen),
     wireBytes: fullDelta.byteLength,
     p99Ms: percentile(insertLatencies, 0.99),
     elapsedMs,
@@ -280,7 +284,8 @@ function runTraceBYjs() {
   insertLatencies.sort((a, b) => a - b);
   return {
     opsPerSec: N / (elapsedMs / 1000),
-    bytesPerChar: heapDelta / Math.max(1, currentLen),
+    structBytesPerChar: wireBytes / Math.max(1, currentLen),
+    allocBytesPerChar: heapDelta / Math.max(1, currentLen),
     wireBytes,
     p99Ms: percentile(insertLatencies, 0.99),
     elapsedMs,
@@ -361,10 +366,12 @@ function runTraceCWasm() {
   p2.destroy();
 
   insertLatencies.sort((a, b) => a - b);
-  const estMemBytes = memAfter > memBefore ? memAfter - memBefore : stats.blockCount * 128 + stats.rawBytes;
+  const structBytes = stats.blockCount * 128 + stats.rawBytes;
+  const allocBytes = Math.max(0, memAfter - memBefore);
   return {
     opsPerSec: (OPS_PER_PEER * 2) / (elapsedMs / 1000),
-    bytesPerChar: estMemBytes / Math.max(1, t1.length),
+    structBytesPerChar: structBytes / Math.max(1, t1.length),
+    allocBytesPerChar: allocBytes / Math.max(1, t1.length),
     wireBytes: delta1to2.byteLength + delta2to1.byteLength,
     p99Ms: percentile(insertLatencies, 0.99),
     elapsedMs,
@@ -416,7 +423,8 @@ function runTraceCYjs() {
   insertLatencies.sort((a, b) => a - b);
   return {
     opsPerSec: (OPS_PER_PEER * 2) / (elapsedMs / 1000),
-    bytesPerChar: heapDelta / Math.max(1, finalLen),
+    structBytesPerChar: wireBytes / Math.max(1, finalLen),
+    allocBytesPerChar: heapDelta / Math.max(1, finalLen),
     wireBytes,
     p99Ms: percentile(insertLatencies, 0.99),
     elapsedMs,
@@ -444,22 +452,23 @@ const rows = [
 ];
 
 const mdLines = [
-  '| Trace | Engine | Ops/sec | Memory (B/char) | Binary Delta Wire Size (bytes) | p99 Local Insert Latency (ms) |',
-  '| --- | --- | ---: | ---: | ---: | ---: |',
+  '| Trace | Engine | Ops/sec | Structural (B/char) | Allocated Mem (B/char) | Binary Delta Wire Size (bytes) | p99 Local Insert Latency (ms) |',
+  '| --- | --- | ---: | ---: | ---: | ---: | ---: |',
 ];
 
 const csvLines = [
-  'trace,engine,ops_per_sec,bytes_per_char,wire_bytes,p99_insert_ms,elapsed_ms',
+  'trace,engine,ops_per_sec,struct_bytes_per_char,alloc_bytes_per_char,wire_bytes,p99_insert_ms,elapsed_ms',
 ];
 
 for (const r of rows) {
   const ops = Math.round(r.opsPerSec).toLocaleString('en-US');
-  const bpc = r.bytesPerChar.toFixed(2);
+  const sbpc = r.structBytesPerChar.toFixed(2);
+  const abpc = r.allocBytesPerChar.toFixed(2);
   const wire = r.wireBytes.toLocaleString('en-US');
   const p99 = r.p99Ms.toFixed(4);
-  mdLines.push(`| ${r.trace} | ${r.engine} | ${ops} | ${bpc} | ${wire} | ${p99} |`);
+  mdLines.push(`| ${r.trace} | ${r.engine} | ${ops} | ${sbpc} | ${abpc} | ${wire} | ${p99} |`);
   csvLines.push(
-    `"${r.trace}","${r.engine}",${r.opsPerSec.toFixed(2)},${r.bytesPerChar.toFixed(4)},${r.wireBytes},${r.p99Ms.toFixed(6)},${r.elapsedMs.toFixed(3)}`
+    `"${r.trace}","${r.engine}",${r.opsPerSec.toFixed(2)},${r.structBytesPerChar.toFixed(4)},${r.allocBytesPerChar.toFixed(4)},${r.wireBytes},${r.p99Ms.toFixed(6)},${r.elapsedMs.toFixed(3)}`
   );
 }
 
