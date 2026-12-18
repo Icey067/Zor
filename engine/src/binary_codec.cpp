@@ -25,6 +25,29 @@ bool read_u8(std::span<const uint8_t>& input, uint8_t& out) {
     return true;
 }
 
+void write_string(std::vector<uint8_t>& out, const std::string& s) {
+    write_varint_u64(out, static_cast<uint64_t>(s.size()));
+    const auto* raw = reinterpret_cast<const uint8_t*>(s.data());
+    out.insert(out.end(), raw, raw + s.size());
+}
+
+bool read_string(std::span<const uint8_t>& input, std::string& out) {
+    uint64_t len = 0;
+    if (!read_varint_u64(input, len) || len > input.size()) {
+        return false;
+    }
+    return read_bytes(input, static_cast<size_t>(len), out);
+}
+
+bool read_container_header(std::span<const uint8_t>& input, ContainerTag expected_tag) {
+    uint8_t version = 0;
+    uint8_t tag = 0;
+    if (!read_u8(input, version) || !read_u8(input, tag)) {
+        return false;
+    }
+    return version == kCodecVersion && tag == static_cast<uint8_t>(expected_tag);
+}
+
 void write_item_id(std::vector<uint8_t>& out, ItemId id) {
     write_varint_u64(out, id.client_id);
     write_varint_u32(out, id.clock);
@@ -266,6 +289,197 @@ bool apply_delta(YataDoc& doc, std::span<const uint8_t> data) {
     }
     for (const auto& del : deletes) {
         doc.integrate(del);
+    }
+    return true;
+}
+
+std::vector<uint8_t> encode_map_delta(const ZorvMap& map) {
+    auto entries = map.all_entries();
+    std::vector<uint8_t> out;
+    out.push_back(kCodecVersion);
+    out.push_back(static_cast<uint8_t>(ContainerTag::MapDelta));
+    write_varint_u64(out, static_cast<uint64_t>(entries.size()));
+    for (const auto& e : entries) {
+        write_string(out, e.key);
+        write_varint_u64(out, e.timestamp);
+        write_varint_u64(out, e.client_id);
+        out.push_back(e.deleted ? 1U : 0U);
+        if (!e.deleted) {
+            write_string(out, e.value);
+        }
+    }
+    return out;
+}
+
+bool apply_map_delta(ZorvMap& map, std::span<const uint8_t> data) {
+    if (!read_container_header(data, ContainerTag::MapDelta)) {
+        return false;
+    }
+    uint64_t count = 0;
+    if (!read_varint_u64(data, count) || count > data.size()) {
+        return false;
+    }
+    std::vector<MapEntry> parsed;
+    parsed.reserve(static_cast<size_t>(count));
+    for (uint64_t i = 0; i < count; ++i) {
+        MapEntry e;
+        uint8_t del = 0;
+        if (!read_string(data, e.key) ||
+            !read_varint_u64(data, e.timestamp) ||
+            !read_varint_u64(data, e.client_id) ||
+            !read_u8(data, del) ||
+            del > 1U) {
+            return false;
+        }
+        e.deleted = del == 1U;
+        if (!e.deleted && !read_string(data, e.value)) {
+            return false;
+        }
+        parsed.push_back(std::move(e));
+    }
+    if (!data.empty()) {
+        return false;
+    }
+    for (const auto& e : parsed) {
+        map.integrate(e);
+    }
+    return true;
+}
+
+std::vector<uint8_t> encode_list_delta(const ZorvList& list) {
+    auto ops = list.all_ops();
+    std::vector<uint8_t> out;
+    out.push_back(kCodecVersion);
+    out.push_back(static_cast<uint8_t>(ContainerTag::ListDelta));
+    write_varint_u64(out, static_cast<uint64_t>(ops.size()));
+    for (const auto& op : ops) {
+        uint8_t flags = static_cast<uint8_t>(op.kind);
+        if (op.kind == ListOp::Kind::Insert) {
+            if (op.left_origin.has_value()) {
+                flags |= 0x02U;
+            }
+            if (op.right_origin.has_value()) {
+                flags |= 0x04U;
+            }
+        }
+        out.push_back(flags);
+        write_item_id(out, op.id);
+        if (op.kind == ListOp::Kind::Insert) {
+            if (op.left_origin.has_value()) {
+                write_item_id(out, *op.left_origin);
+            }
+            if (op.right_origin.has_value()) {
+                write_item_id(out, *op.right_origin);
+            }
+            write_string(out, op.value);
+        }
+    }
+    return out;
+}
+
+bool apply_list_delta(ZorvList& list, std::span<const uint8_t> data) {
+    if (!read_container_header(data, ContainerTag::ListDelta)) {
+        return false;
+    }
+    uint64_t count = 0;
+    if (!read_varint_u64(data, count) || count > data.size()) {
+        return false;
+    }
+    std::vector<ListOp> ops;
+    ops.reserve(static_cast<size_t>(count));
+    for (uint64_t i = 0; i < count; ++i) {
+        uint8_t flags = 0;
+        if (!read_u8(data, flags)) {
+            return false;
+        }
+        ListOp op;
+        op.kind = (flags & 0x01U) == 0 ? ListOp::Kind::Insert : ListOp::Kind::Delete;
+        if (!read_item_id(data, op.id)) {
+            return false;
+        }
+        if (op.kind == ListOp::Kind::Insert) {
+            if ((flags & 0x02U) != 0) {
+                ItemId left{};
+                if (!read_item_id(data, left)) {
+                    return false;
+                }
+                op.left_origin = left;
+            }
+            if ((flags & 0x04U) != 0) {
+                ItemId right{};
+                if (!read_item_id(data, right)) {
+                    return false;
+                }
+                op.right_origin = right;
+            }
+            if (!read_string(data, op.value)) {
+                return false;
+            }
+        }
+        ops.push_back(std::move(op));
+    }
+    if (!data.empty()) {
+        return false;
+    }
+    for (const auto& op : ops) {
+        list.integrate(op);
+    }
+    return true;
+}
+
+std::vector<uint8_t> encode_marks_delta(const MarkSet& marks) {
+    auto ops = marks.all_ops();
+    std::vector<uint8_t> out;
+    out.push_back(kCodecVersion);
+    out.push_back(static_cast<uint8_t>(ContainerTag::MarksDelta));
+    write_varint_u64(out, static_cast<uint64_t>(ops.size()));
+    for (const auto& op : ops) {
+        write_item_id(out, op.id);
+        write_item_id(out, op.start);
+        write_item_id(out, op.end);
+        write_string(out, op.attr);
+        write_varint_u64(out, op.timestamp);
+        out.push_back(op.active ? 1U : 0U);
+        if (op.active) {
+            write_string(out, op.value);
+        }
+    }
+    return out;
+}
+
+bool apply_marks_delta(MarkSet& marks, std::span<const uint8_t> data) {
+    if (!read_container_header(data, ContainerTag::MarksDelta)) {
+        return false;
+    }
+    uint64_t count = 0;
+    if (!read_varint_u64(data, count) || count > data.size()) {
+        return false;
+    }
+    std::vector<MarkOp> ops;
+    ops.reserve(static_cast<size_t>(count));
+    for (uint64_t i = 0; i < count; ++i) {
+        MarkOp op;
+        uint8_t act = 0;
+        if (!read_item_id(data, op.id) ||
+            !read_item_id(data, op.start) ||
+            !read_item_id(data, op.end) ||
+            !read_string(data, op.attr) ||
+            !read_varint_u64(data, op.timestamp) ||
+            !read_u8(data, act) ||
+            act > 1U) {
+            return false;
+        }
+        op.active = act == 1U;
+        if (op.active && !read_string(data, op.value)) {
+            return false;
+        }
+        ops.push_back(std::move(op));
+    }
+    if (!data.empty()) {
+        return false;
+    }
+    for (const auto& op : ops) {
+        marks.integrate(op);
     }
     return true;
 }
