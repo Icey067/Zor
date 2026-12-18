@@ -9,6 +9,7 @@ type CryptoKey = webcrypto.CryptoKey;
 
 const FRAME_STATE_VECTOR = 0x01;
 const FRAME_DELTA = 0x02;
+const FRAME_PRESENCE = 0x03;
 const IV_BYTES = 12;
 const GCM_TAG_BYTES = 16;
 
@@ -121,7 +122,8 @@ async function main(): Promise<void> {
 
   const wss = new WebSocketServer({ port });
   const actualPort = (wss.address() as { port: number }).port;
-  const shareUrl = `${baseUrl}/?room=${roomId}#key=${keyB64}`;
+  const wsParam = encodeURIComponent(`ws://localhost:${actualPort}`);
+  const shareUrl = `${baseUrl}/?room=${roomId}&mode=ws-relay&ws=${wsParam}#key=${keyB64}`;
 
   let lastWrittenText = initialText;
   let suppressWatchUntil = 0;
@@ -135,9 +137,12 @@ async function main(): Promise<void> {
     }
   }
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', async (ws) => {
     const sv = doc.getStateVector();
-    ws.send(encodeFrame(FRAME_STATE_VECTOR, sv));
+    const encSv = await encryptPayload(roomKey, sv);
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(encodeFrame(FRAME_STATE_VECTOR, encSv));
+    }
 
     ws.on('message', async (raw, isBinary) => {
       if (!isBinary) {
@@ -151,11 +156,20 @@ async function main(): Promise<void> {
       const body = data.subarray(1);
 
       if (tag === FRAME_STATE_VECTOR) {
-        const delta = doc.encodeDelta(body);
+        const plainSv = await decryptPayload(roomKey, body);
+        if (!plainSv) {
+          return;
+        }
+        const delta = doc.encodeDelta(plainSv);
         if (delta.byteLength > 0) {
           const encrypted = await encryptPayload(roomKey, delta);
           ws.send(encodeFrame(FRAME_DELTA, encrypted));
         }
+        return;
+      }
+
+      if (tag === FRAME_PRESENCE) {
+        broadcastFrame(data, ws);
         return;
       }
 

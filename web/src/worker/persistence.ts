@@ -24,6 +24,7 @@ interface SnapshotRecord {
 export interface RoomPersistedState {
   snapshot: Uint8Array | null;
   deltas: Uint8Array[];
+  decryptFailures: number;
 }
 
 export interface AppendDeltaResult {
@@ -155,9 +156,14 @@ export async function loadRoomState(
   ]);
   await transactionDone(tx);
 
+  let decryptFailures = 0;
   let snapshot: Uint8Array | null = snapshotRec ? new Uint8Array(snapshotRec.bytes) : null;
   if (snapshot && cryptoKey) {
-    snapshot = await decryptFramePayload(cryptoKey, snapshot);
+    const decSnap = await decryptFramePayload(cryptoKey, snapshot);
+    if (!decSnap) {
+      decryptFailures += 1;
+    }
+    snapshot = decSnap;
   }
 
   const deltas: Uint8Array[] = [];
@@ -167,12 +173,14 @@ export async function loadRoomState(
       const dec = await decryptFramePayload(cryptoKey, raw);
       if (dec) {
         deltas.push(dec);
+      } else {
+        decryptFailures += 1;
       }
     } else {
       deltas.push(raw);
     }
   }
-  return { snapshot, deltas };
+  return { snapshot, deltas, decryptFailures };
 }
 
 export async function saveSnapshot(

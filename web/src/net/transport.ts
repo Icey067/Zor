@@ -5,7 +5,7 @@ export const FRAME_DELTA = 0x02;
 export const FRAME_PRESENCE = 0x03;
 
 export type FrameKind = 'state-vector' | 'delta' | 'presence';
-export type TransportMode = 'auto' | 'webrtc' | 'broadcast';
+export type TransportMode = 'auto' | 'webrtc' | 'broadcast' | 'ws-relay';
 
 export interface TrafficEvent {
   direction: 'in' | 'out';
@@ -26,12 +26,14 @@ export interface TransportOptions {
   peerId: string;
   sync: SyncAdapter;
   signalingUrl?: string;
+  wsRelayUrl?: string;
   mode?: TransportMode;
   iceServers?: RTCIceServer[];
   cryptoKey?: CryptoKey | null;
   onPresence?: (peerId: string, payload: unknown) => void;
   onPeersChange?: (peers: string[]) => void;
   onStatusChange?: (status: 'disconnected' | 'connecting' | 'connected') => void;
+  onDecryptError?: (count: number) => void;
 }
 
 interface SignalPayload {
@@ -143,14 +145,17 @@ export class P2PTransport {
   private readonly peerId: string;
   private readonly sync: SyncAdapter;
   private readonly signalingUrl?: string;
+  private readonly wsRelayUrl?: string;
   private readonly mode: TransportMode;
   private readonly iceServers: RTCIceServer[];
   private readonly cryptoKey: CryptoKey | null;
   private readonly onPresence?: (peerId: string, payload: unknown) => void;
   private readonly onPeersChange?: (peers: string[]) => void;
   private readonly onStatusChange?: (status: 'disconnected' | 'connecting' | 'connected') => void;
+  private readonly onDecryptError?: (count: number) => void;
 
   private ws: WebSocket | null = null;
+  private relayWs: WebSocket | null = null;
   private bc: BroadcastChannel | null = null;
   private readonly peers = new Map<string, PeerLink>();
   private readonly broadcastPeers = new Set<string>();
@@ -163,18 +168,21 @@ export class P2PTransport {
   private reorderBuffer: QueuedDelivery[] = [];
   private reorderTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private decryptFailures = 0;
 
   constructor(options: TransportOptions) {
     this.roomId = options.roomId;
     this.peerId = options.peerId;
     this.sync = options.sync;
     this.signalingUrl = options.signalingUrl;
+    this.wsRelayUrl = options.wsRelayUrl;
     this.mode = options.mode ?? 'auto';
     this.iceServers = options.iceServers ?? buildIceServersFromEnv();
     this.cryptoKey = options.cryptoKey ?? null;
     this.onPresence = options.onPresence;
     this.onPeersChange = options.onPeersChange;
     this.onStatusChange = options.onStatusChange;
+    this.onDecryptError = options.onDecryptError;
   }
 
   onTraffic(listener: (event: TrafficEvent) => void): () => void {
@@ -215,6 +223,9 @@ export class P2PTransport {
 
   getConnectedPeers(): string[] {
     const ids = new Set<string>(this.broadcastPeers);
+    if (this.relayWs && this.relayWs.readyState === WebSocket.OPEN) {
+      ids.add('ws-relay');
+    }
     for (const [id, link] of this.peers.entries()) {
       if (link.reliable?.readyState === 'open') {
         ids.add(id);
@@ -223,9 +234,23 @@ export class P2PTransport {
     return Array.from(ids);
   }
 
+  getDecryptFailures(): number {
+    return this.decryptFailures;
+  }
+
   connect(): void {
     this.closed = false;
     this.onStatusChange?.('connecting');
+
+    if (this.mode === 'ws-relay') {
+      const targetUrl = this.wsRelayUrl ?? this.signalingUrl;
+      if (targetUrl) {
+        this.initWsRelay(targetUrl);
+      } else {
+        this.onStatusChange?.('disconnected');
+      }
+      return;
+    }
 
     if (this.mode === 'broadcast' || (this.mode === 'auto' && typeof BroadcastChannel !== 'undefined')) {
       this.initBroadcastChannel();
@@ -245,6 +270,10 @@ export class P2PTransport {
     if (this.ws) {
       this.ws.close();
       this.ws = null;
+    }
+    if (this.relayWs) {
+      this.relayWs.close();
+      this.relayWs = null;
     }
     if (this.bc) {
       this.bc.close();
@@ -290,8 +319,7 @@ export class P2PTransport {
       return;
     }
     const sv = await this.sync.getStateVector();
-    const frame = encodeFrame(FRAME_STATE_VECTOR, sv);
-    this.sendFrameToAll(frame, 'state-vector', true);
+    await this.encryptAndSendAll(FRAME_STATE_VECTOR, sv, 'state-vector', true);
   }
 
   private emitTraffic(direction: 'in' | 'out', kind: FrameKind, bytes: number, peerId: string): void {
@@ -346,6 +374,49 @@ export class P2PTransport {
       return;
     }
     this.bc.postMessage(envelope);
+  }
+
+  private initWsRelay(url: string): void {
+    const ws = new WebSocket(url);
+    ws.binaryType = 'arraybuffer';
+    this.relayWs = ws;
+
+    ws.onopen = () => {
+      if (this.closed) {
+        ws.close();
+        return;
+      }
+      this.onStatusChange?.('connected');
+      this.notifyPeersChanged();
+      void this.syncAllPeers();
+    };
+
+    ws.onmessage = (event) => {
+      if (event.data instanceof ArrayBuffer) {
+        this.handleInboundRaw('ws-relay', new Uint8Array(event.data));
+      } else if (event.data instanceof Blob) {
+        void event.data.arrayBuffer().then((buf) => {
+          this.handleInboundRaw('ws-relay', new Uint8Array(buf));
+        });
+      }
+    };
+
+    ws.onclose = () => {
+      if (this.relayWs === ws) {
+        this.relayWs = null;
+      }
+      this.notifyPeersChanged();
+      if (!this.closed) {
+        this.onStatusChange?.('disconnected');
+      }
+    };
+
+    ws.onerror = () => {
+      this.notifyPeersChanged();
+      if (!this.closed) {
+        this.onStatusChange?.('disconnected');
+      }
+    };
   }
 
   private initSignaling(url: string): void {
@@ -557,7 +628,11 @@ export class P2PTransport {
       return;
     }
     const sv = await this.sync.getStateVector();
-    const frame = encodeFrame(FRAME_STATE_VECTOR, sv);
+    const body = this.cryptoKey ? await encryptFramePayload(this.cryptoKey, sv) : sv;
+    if (this.closed) {
+      return;
+    }
+    const frame = encodeFrame(FRAME_STATE_VECTOR, body);
     this.sendFrameToPeer(peerId, frame, 'state-vector', true);
   }
 
@@ -578,6 +653,12 @@ export class P2PTransport {
 
     const deliver = () => {
       if (this.offline || this.closed) {
+        return;
+      }
+      if (this.relayWs && this.relayWs.readyState === WebSocket.OPEN && peerId === 'ws-relay') {
+        const copy = frame.slice();
+        this.relayWs.send(copy.buffer);
+        this.emitTraffic('out', kind, copy.byteLength, peerId);
         return;
       }
       const rtcLink = this.peers.get(peerId);
@@ -655,17 +736,19 @@ export class P2PTransport {
     const rawPayload = frame.subarray(1);
     this.emitTraffic('in', kind, frame.byteLength, peerId);
 
-    if (tag === FRAME_STATE_VECTOR) {
-      await this.handleInboundStateVector(peerId, rawPayload);
-      return;
-    }
-
     const payload = this.cryptoKey ? await decryptFramePayload(this.cryptoKey, rawPayload) : rawPayload;
-    if (!payload || this.closed || this.offline) {
+    if (!payload) {
+      this.decryptFailures += 1;
+      this.onDecryptError?.(this.decryptFailures);
+      return;
+    }
+    if (this.closed || this.offline) {
       return;
     }
 
-    if (tag === FRAME_DELTA) {
+    if (tag === FRAME_STATE_VECTOR) {
+      await this.handleInboundStateVector(peerId, payload);
+    } else if (tag === FRAME_DELTA) {
       await this.sync.applyDelta(payload);
     } else if (tag === FRAME_PRESENCE) {
       try {
