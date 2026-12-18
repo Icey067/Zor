@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react';
-import { EditorState } from '@codemirror/state';
+import { EditorState, Prec } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { defaultKeymap } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { oneDark } from '@codemirror/theme-one-dark';
 import {
@@ -25,19 +25,25 @@ interface EditorPaneProps {
   remotePeers: RemotePeerCursor[];
   onLocalChanges: (changes: LocalTextChange[]) => void;
   onCursorChange: (offset: number) => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(function EditorPane(
-  { initialText, remotePeers, onLocalChanges, onCursorChange },
+  { initialText, remotePeers, onLocalChanges, onCursorChange, onUndo, onRedo },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onLocalChangesRef = useRef(onLocalChanges);
   const onCursorChangeRef = useRef(onCursorChange);
+  const onUndoRef = useRef(onUndo);
+  const onRedoRef = useRef(onRedo);
 
   onLocalChangesRef.current = onLocalChanges;
   onCursorChangeRef.current = onCursorChange;
+  onUndoRef.current = onUndo;
+  onRedoRef.current = onRedo;
 
   useImperativeHandle(
     ref,
@@ -75,13 +81,39 @@ export const EditorPane = forwardRef<EditorPaneHandle, EditorPaneProps>(function
       },
     );
 
+    const crdtUndoKeymap = Prec.highest(
+      keymap.of([
+        {
+          key: 'Mod-z',
+          run: () => {
+            onUndoRef.current?.();
+            return true;
+          },
+        },
+        {
+          key: 'Mod-Shift-z',
+          run: () => {
+            onRedoRef.current?.();
+            return true;
+          },
+        },
+        {
+          key: 'Ctrl-y',
+          run: () => {
+            onRedoRef.current?.();
+            return true;
+          },
+        },
+      ]),
+    );
+
     const state = EditorState.create({
       doc: initialText,
       extensions: [
         lineNumbers(),
         highlightActiveLine(),
-        history(),
-        keymap.of([...defaultKeymap, ...historyKeymap]),
+        crdtUndoKeymap,
+        keymap.of(defaultKeymap),
         markdown(),
         oneDark,
         collab,
