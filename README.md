@@ -116,11 +116,11 @@ Measured with `node --expose-gc benchmarks/run_bench.mjs` (Node.js v26.14.0, com
 
 | Trace | Engine | Ops/sec | Structural Est. (B/char) | Allocated Mem Growth (B/char) | Binary Delta Wire Size (bytes) | p99 Local Insert Latency (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Trace A: 50k Sequential Inserts | Zorv C++20 WASM | 637,750 | 1.00 | 27.53 (+2 MiB base) | 50,008 | 0.0041 |
-| Trace A: 50k Sequential Inserts | Yjs (JS) | 154,312 | 1.00 | 89.98 | 50,018 | 0.0166 |
-| Trace B: 50k Random Inserts/Deletes | Zorv C++20 WASM | 20,275 | 226.90 | 323.42 (+4 MiB base) | 481,462 | 0.0114 |
-| Trace B: 50k Random Inserts/Deletes | Yjs (JS) | 156,679 | 31.05 | 999.19 | 616,635 | 0.0247 |
-| Trace C: 2-Peer Anti-Entropy Merge (10k ops) | Zorv C++20 WASM | 680,420 | 177.85 | 0.00 (+24 MiB base) | 94,764 | 0.0047 |
-| Trace C: 2-Peer Anti-Entropy Merge (10k ops) | Yjs (JS) | 492,927 | 21.00 | 1427.41 | 129,063 | 0.0093 |
+| Trace A: 50k Sequential Inserts | Zorv C++20 WASM | 1,451,837 | 1.00 | 27.53 (+2 MiB base) | 50,008 | 0.0032 |
+| Trace A: 50k Sequential Inserts | Yjs (JS) | 413,179 | 1.00 | 70.67 | 50,018 | 0.0075 |
+| Trace B: 50k Random Inserts/Deletes | Zorv C++20 WASM | 614,012 | 226.90 | 323.42 (+4 MiB base) | 481,462 | 0.0068 |
+| Trace B: 50k Random Inserts/Deletes | Yjs (JS) | 162,657 | 31.05 | 921.44 | 616,635 | 0.0207 |
+| Trace C: 2-Peer Anti-Entropy Merge (10k ops) | Zorv C++20 WASM | 746,128 | 177.85 | 0.00 (+24 MiB base) | 94,764 | 0.0049 |
+| Trace C: 2-Peer Anti-Entropy Merge (10k ops) | Yjs (JS) | 446,694 | 21.00 | 1356.53 | 129,063 | 0.0124 |
 
 Raw CSV data is stored in [benchmarks/results.csv](./benchmarks/results.csv).

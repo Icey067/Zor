@@ -11,8 +11,15 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('@codemirror/') || id.includes('/codemirror/')) {
-            return 'codemirror';
+          if (id.includes('@codemirror/view') || id.includes('@codemirror/state')) {
+            return 'codemirror-core';
+          }
+          if (
+            id.includes('@codemirror/') ||
+            id.includes('/codemirror/') ||
+            id.includes('@lezer/')
+          ) {
+            return 'codemirror-lang';
           }
           return undefined;
         },

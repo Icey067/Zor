@@ -296,7 +296,11 @@ export class P2PTransport {
   }
 
   broadcastPresence(payload: unknown): void {
-    const jsonBytes = textEncoder.encode(JSON.stringify(payload));
+    const enriched =
+      payload && typeof payload === 'object'
+        ? { ...(payload as Record<string, unknown>), peerId: this.peerId }
+        : { value: payload, peerId: this.peerId };
+    const jsonBytes = textEncoder.encode(JSON.stringify(enriched));
     void this.encryptAndSendAll(FRAME_PRESENCE, jsonBytes, 'presence', false);
   }
 
@@ -753,7 +757,14 @@ export class P2PTransport {
     } else if (tag === FRAME_PRESENCE) {
       try {
         const parsed = JSON.parse(textDecoder.decode(payload)) as unknown;
-        this.onPresence?.(peerId, parsed);
+        const senderId =
+          parsed &&
+          typeof parsed === 'object' &&
+          typeof (parsed as { peerId?: unknown }).peerId === 'string' &&
+          (parsed as { peerId: string }).peerId.length > 0
+            ? (parsed as { peerId: string }).peerId
+            : peerId;
+        this.onPresence?.(senderId, parsed);
       } catch {
         return;
       }

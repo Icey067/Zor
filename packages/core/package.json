@@ -8,7 +8,8 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "browser": "./dist/browser.js",
+      "default": "./dist/index.js"
     },
     "./wasm": {
       "import": "./dist/wasm/crdt_engine.js"

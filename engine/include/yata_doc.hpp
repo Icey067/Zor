@@ -32,6 +32,7 @@ public:
 
     Operation local_insert(size_t index, std::string_view text);
     std::vector<Operation> local_delete(size_t index, size_t len);
+    std::vector<Operation> local_delete(size_t index, size_t len, std::string* deleted_text);
     bool integrate(const Operation& op);
 
     std::string get_text() const;
