@@ -13,6 +13,10 @@ export type WorkerRequest =
   | { id?: number | string; type: 'getStats' }
   | { id?: number | string; type: 'undo' }
   | { id?: number | string; type: 'redo' }
+  | { id?: number | string; type: 'compactSnapshotAt'; stateVector: Uint8Array }
+  | { id?: number | string; type: 'applyCompactSnapshot'; snapshot: Uint8Array }
+  | { id?: number | string; type: 'serializeUndo' }
+  | { id?: number | string; type: 'deserializeUndo'; data: Uint8Array }
   | { id?: number | string; type: 'destroy' };
 
 export type WorkerResponse =
@@ -26,6 +30,10 @@ export type WorkerResponse =
   | { id?: number | string; type: 'getStats'; stats: DocStats }
   | { id?: number | string; type: 'undo'; delta: Uint8Array }
   | { id?: number | string; type: 'redo'; delta: Uint8Array }
+  | { id?: number | string; type: 'compactSnapshotAt'; snapshot: Uint8Array }
+  | { id?: number | string; type: 'applyCompactSnapshot'; ok: boolean }
+  | { id?: number | string; type: 'serializeUndo'; data: Uint8Array }
+  | { id?: number | string; type: 'deserializeUndo'; ok: boolean }
   | { id?: number | string; type: 'destroy'; ok: true }
   | { id?: number | string; type: 'error'; error: string };
 
@@ -83,6 +91,22 @@ async function handleRequest(req: WorkerRequest): Promise<{ response: WorkerResp
     case 'redo': {
       const delta = requireDoc().redo();
       return { response: { id: req.id, type: 'redo', delta }, transfer: [delta.buffer] };
+    }
+    case 'compactSnapshotAt': {
+      const snapshot = requireDoc().compactSnapshotAt(req.stateVector);
+      return { response: { id: req.id, type: 'compactSnapshotAt', snapshot }, transfer: [snapshot.buffer] };
+    }
+    case 'applyCompactSnapshot': {
+      const ok = requireDoc().applyCompactSnapshot(req.snapshot);
+      return { response: { id: req.id, type: 'applyCompactSnapshot', ok } };
+    }
+    case 'serializeUndo': {
+      const data = requireDoc().serializeUndo();
+      return { response: { id: req.id, type: 'serializeUndo', data }, transfer: [data.buffer] };
+    }
+    case 'deserializeUndo': {
+      const ok = requireDoc().deserializeUndo(req.data);
+      return { response: { id: req.id, type: 'deserializeUndo', ok } };
     }
     case 'destroy': {
       if (doc !== null) {

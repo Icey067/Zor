@@ -514,11 +514,11 @@ void test_fuzz_undo_and_list_convergence(TestRunner& tr) {
 
     std::vector<std::unique_ptr<YataDoc>> docs;
     std::vector<std::unique_ptr<crdt::UndoManager>> undos;
-    std::vector<crdt::ZorvList> lists;
+    std::vector<std::unique_ptr<crdt::ZorvList>> lists;
     for (size_t i = 0; i < kPeers; ++i) {
         docs.push_back(std::make_unique<YataDoc>(static_cast<uint64_t>(i + 1)));
         undos.push_back(std::make_unique<crdt::UndoManager>(*docs.back()));
-        lists.emplace_back(static_cast<uint64_t>(i + 1));
+        lists.push_back(std::make_unique<crdt::ZorvList>(static_cast<uint64_t>(i + 1)));
     }
 
     std::vector<Operation> all_doc_ops;
@@ -551,13 +551,13 @@ void test_fuzz_undo_and_list_convergence(TestRunner& tr) {
             }
         }
 
-        size_t list_len = lists[p].size();
+        size_t list_len = lists[p]->size();
         if (list_len == 0 || (rng() % 100) < 75) {
             size_t idx = list_len == 0 ? 0 : static_cast<size_t>(rng() % (list_len + 1));
-            all_list_ops.push_back(lists[p].insert(idx, "item_" + std::to_string(step)));
+            all_list_ops.push_back(lists[p]->insert(idx, "item_" + std::to_string(step)));
         } else {
             size_t idx = static_cast<size_t>(rng() % list_len);
-            auto del = lists[p].erase(idx);
+            auto del = lists[p]->erase(idx);
             if (del.has_value()) {
                 all_list_ops.push_back(*del);
             }
@@ -571,7 +571,7 @@ void test_fuzz_undo_and_list_convergence(TestRunner& tr) {
             }
             for (const auto& lop : all_list_ops) {
                 for (size_t q = 0; q < kPeers; ++q) {
-                    lists[q].integrate(lop);
+                    lists[q]->integrate(lop);
                 }
             }
         }
@@ -584,16 +584,45 @@ void test_fuzz_undo_and_list_convergence(TestRunner& tr) {
     }
     for (const auto& lop : all_list_ops) {
         for (size_t q = 0; q < kPeers; ++q) {
-            lists[q].integrate(lop);
+            lists[q]->integrate(lop);
         }
     }
 
     const std::string ref_doc = docs[0]->get_text();
-    const auto ref_list = lists[0].items();
+    const auto ref_list = lists[0]->items();
     for (size_t q = 1; q < kPeers; ++q) {
         CHECK(tr, docs[q]->get_text() == ref_doc);
-        CHECK(tr, lists[q].items() == ref_list);
+        CHECK(tr, lists[q]->items() == ref_list);
     }
+
+    auto undo_blob = undos[0]->serialize();
+    YataDoc restored_doc(99);
+    CHECK(tr, crdt::codec::apply_delta(restored_doc, crdt::codec::encode_delta(*docs[0], StateVector{})));
+    crdt::UndoManager restored_undo(restored_doc);
+    CHECK(tr, restored_undo.deserialize(undo_blob));
+    CHECK(tr, restored_undo.can_undo() == undos[0]->can_undo());
+    CHECK(tr, restored_undo.can_redo() == undos[0]->can_redo());
+}
+
+void test_zorv_list_50k_stress(TestRunner& tr) {
+    auto t0 = std::chrono::steady_clock::now();
+    crdt::ZorvList list(1);
+    std::mt19937_64 rng(0x11575000ULL);
+    size_t expected_len = 0;
+    for (size_t i = 0; i < 50000; ++i) {
+        if (expected_len == 0 || (rng() % 100) < 75) {
+            size_t pos = expected_len == 0 ? 0 : static_cast<size_t>(rng() % (expected_len + 1));
+            list.insert(pos, "v");
+            ++expected_len;
+        } else {
+            size_t pos = static_cast<size_t>(rng() % expected_len);
+            CHECK(tr, list.erase(pos).has_value());
+            --expected_len;
+        }
+    }
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(tr, list.size() == expected_len);
+    CHECK(tr, ms < 2000);
 }
 
 }
@@ -613,6 +642,7 @@ int main() {
     tr.run("rich_text_marks", [&] { test_rich_text_marks(tr); });
     tr.run("compact_snapshot_pruning", [&] { test_compact_snapshot_pruning(tr); });
     tr.run("fuzz_undo_and_list_convergence", [&] { test_fuzz_undo_and_list_convergence(tr); });
+    tr.run("zorv_list_50k_stress", [&] { test_zorv_list_50k_stress(tr); });
 
     auto end = std::chrono::steady_clock::now();
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();

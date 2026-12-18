@@ -140,6 +140,63 @@ function shuffleInPlace<T>(items: T[]): void {
   }
 }
 
+function readVarintBigInt(buf: Uint8Array, state: { pos: number }): bigint | null {
+  let res = 0n;
+  let shift = 0n;
+  for (let i = 0; i < 10; i += 1) {
+    if (state.pos >= buf.byteLength) {
+      return null;
+    }
+    const byte = buf[state.pos++];
+    res |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) {
+      return res;
+    }
+    shift += 7n;
+  }
+  return null;
+}
+
+function writeVarintBigInt(out: number[], value: bigint): void {
+  let v = value;
+  while (v >= 0x80n) {
+    out.push(Number(v & 0x7fn) | 0x80);
+    v >>= 7n;
+  }
+  out.push(Number(v));
+}
+
+function decodeStateVectorBytes(buf: Uint8Array): Map<bigint, number> | null {
+  if (buf.byteLength === 0) {
+    return new Map();
+  }
+  const state = { pos: 0 };
+  const count = readVarintBigInt(buf, state);
+  if (count === null) {
+    return null;
+  }
+  const map = new Map<bigint, number>();
+  for (let i = 0n; i < count; i += 1n) {
+    const cid = readVarintBigInt(buf, state);
+    const clk = readVarintBigInt(buf, state);
+    if (cid === null || clk === null) {
+      return null;
+    }
+    map.set(cid, Number(clk));
+  }
+  return state.pos === buf.byteLength ? map : null;
+}
+
+function encodeStateVectorMap(map: Map<bigint, number>): Uint8Array {
+  const out: number[] = [];
+  writeVarintBigInt(out, BigInt(map.size));
+  for (const [cid, clk] of map.entries()) {
+    writeVarintBigInt(out, cid);
+    writeVarintBigInt(out, BigInt(clk));
+  }
+  return new Uint8Array(out);
+}
+
 export class P2PTransport {
   private readonly roomId: string;
   private readonly peerId: string;
@@ -159,6 +216,7 @@ export class P2PTransport {
   private bc: BroadcastChannel | null = null;
   private readonly peers = new Map<string, PeerLink>();
   private readonly broadcastPeers = new Set<string>();
+  private readonly peerStateVectors = new Map<string, Map<bigint, number>>();
   private readonly trafficListeners = new Set<(event: TrafficEvent) => void>();
 
   private offline = false;
@@ -238,6 +296,42 @@ export class P2PTransport {
     return this.decryptFailures;
   }
 
+  getSafeFrontier(localSvBytes?: Uint8Array): Uint8Array {
+    const localMap = localSvBytes ? decodeStateVectorBytes(localSvBytes) : null;
+    if (this.peerStateVectors.size === 0) {
+      return localSvBytes ?? new Uint8Array(0);
+    }
+    const vectors: Map<bigint, number>[] = [];
+    if (localMap) {
+      vectors.push(localMap);
+    }
+    for (const sv of this.peerStateVectors.values()) {
+      vectors.push(sv);
+    }
+    if (vectors.length === 0) {
+      return new Uint8Array(0);
+    }
+    const minSv = new Map<bigint, number>();
+    for (const [cid, clk] of vectors[0].entries()) {
+      let minClk = clk;
+      let presentInAll = true;
+      for (let i = 1; i < vectors.length; i += 1) {
+        const otherClk = vectors[i].get(cid);
+        if (otherClk === undefined) {
+          presentInAll = false;
+          break;
+        }
+        if (otherClk < minClk) {
+          minClk = otherClk;
+        }
+      }
+      if (presentInAll) {
+        minSv.set(cid, minClk);
+      }
+    }
+    return encodeStateVectorMap(minSv);
+  }
+
   connect(): void {
     this.closed = false;
     this.onStatusChange?.('connecting');
@@ -284,6 +378,7 @@ export class P2PTransport {
     }
     this.peers.clear();
     this.broadcastPeers.clear();
+    this.peerStateVectors.clear();
     this.notifyPeersChanged();
     this.onStatusChange?.('disconnected');
   }
@@ -452,6 +547,7 @@ export class P2PTransport {
       } else if (msg.type === 'peer-joined' && msg.peerId && msg.peerId !== this.peerId) {
         void this.ensurePeerConnection(msg.peerId, this.peerId < msg.peerId);
       } else if (msg.type === 'peer-left' && msg.peerId) {
+        this.peerStateVectors.delete(msg.peerId);
         const link = this.peers.get(msg.peerId);
         if (link) {
           this.closePeerLink(link);
@@ -511,6 +607,7 @@ export class P2PTransport {
 
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        this.peerStateVectors.delete(remoteId);
         this.closePeerLink(link);
         this.peers.delete(remoteId);
         this.notifyPeersChanged();
@@ -772,6 +869,10 @@ export class P2PTransport {
   }
 
   private async handleInboundStateVector(peerId: string, remoteSv: Uint8Array): Promise<void> {
+    const parsedSv = decodeStateVectorBytes(remoteSv);
+    if (parsedSv) {
+      this.peerStateVectors.set(peerId, parsedSv);
+    }
     const delta = await this.sync.getDeltaForStateVector(remoteSv);
     if (delta.byteLength === 0 || this.closed) {
       return;

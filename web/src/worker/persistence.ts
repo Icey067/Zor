@@ -18,11 +18,13 @@ interface OpRecord {
 interface SnapshotRecord {
   roomId: string;
   bytes: Uint8Array;
+  undoBytes?: Uint8Array;
   updatedAt: number;
 }
 
 export interface RoomPersistedState {
   snapshot: Uint8Array | null;
+  undoState: Uint8Array | null;
   deltas: Uint8Array[];
   decryptFailures: number;
 }
@@ -166,6 +168,15 @@ export async function loadRoomState(
     snapshot = decSnap;
   }
 
+  let undoState: Uint8Array | null = snapshotRec?.undoBytes ? new Uint8Array(snapshotRec.undoBytes) : null;
+  if (undoState && cryptoKey) {
+    const decUndo = await decryptFramePayload(cryptoKey, undoState);
+    if (!decUndo) {
+      decryptFailures += 1;
+    }
+    undoState = decUndo;
+  }
+
   const deltas: Uint8Array[] = [];
   for (const rec of opRecords) {
     const raw = new Uint8Array(rec.bytes);
@@ -180,15 +191,22 @@ export async function loadRoomState(
       deltas.push(raw);
     }
   }
-  return { snapshot, deltas, decryptFailures };
+  return { snapshot, undoState, deltas, decryptFailures };
 }
 
 export async function saveSnapshot(
   roomId: string,
   snapshotBytes: Uint8Array,
   cryptoKey?: CryptoKey | null,
+  undoBytes?: Uint8Array,
 ): Promise<void> {
   const storedBytes = cryptoKey ? await encryptFramePayload(cryptoKey, snapshotBytes) : snapshotBytes.slice();
+  const storedUndo =
+    undoBytes && undoBytes.byteLength > 0
+      ? cryptoKey
+        ? await encryptFramePayload(cryptoKey, undoBytes)
+        : undoBytes.slice()
+      : undefined;
   const db = await openDatabase();
   const tx = db.transaction([STORE_SNAPSHOTS, STORE_OPS], 'readwrite');
   const snapshotsStore = tx.objectStore(STORE_SNAPSHOTS);
@@ -197,6 +215,7 @@ export async function saveSnapshot(
   const record: SnapshotRecord = {
     roomId,
     bytes: storedBytes,
+    undoBytes: storedUndo,
     updatedAt: Date.now(),
   };
   snapshotsStore.put(record);
