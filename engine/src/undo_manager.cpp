@@ -27,14 +27,8 @@ std::vector<Operation> UndoManager::local_delete(size_t index, size_t len) {
     if (len == 0) {
         return {};
     }
-    std::string full_text = doc_.get_text();
-    if (index >= full_text.size()) {
-        return {};
-    }
-    size_t actual_len = std::min(len, full_text.size() - index);
-    std::string deleted_slice = full_text.substr(index, actual_len);
-
-    std::vector<Operation> dels = doc_.local_delete(index, actual_len);
+    std::string deleted_slice;
+    std::vector<Operation> dels = doc_.local_delete(index, len, &deleted_slice);
     if (!dels.empty()) {
         UndoGroup group;
         size_t offset = 0;
