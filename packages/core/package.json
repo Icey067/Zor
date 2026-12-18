@@ -19,6 +19,7 @@
   ],
   "scripts": {
     "build": "tsc && node -e \"import('node:fs').then(fs => { fs.mkdirSync('dist/wasm', { recursive: true }); fs.copyFileSync('src/wasm/crdt_engine.js', 'dist/wasm/crdt_engine.js'); fs.copyFileSync('src/wasm/crdt_engine.wasm', 'dist/wasm/crdt_engine.wasm'); fs.copyFileSync('src/wasm/crdt_engine.d.ts', 'dist/wasm/crdt_engine.d.ts'); })\"",
+    "test": "node --test test/core.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
