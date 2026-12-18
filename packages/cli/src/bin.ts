@@ -133,6 +133,7 @@ async function main(): Promise<void> {
   const keyB64 = toBase64Url(rawKey);
 
   const wss = new WebSocketServer({ host, port });
+  await new Promise<void>((resolveListen) => wss.once('listening', () => resolveListen()));
   const actualPort = (wss.address() as { port: number }).port;
   const displayHost = host === '0.0.0.0' || host === '127.0.0.1' ? 'localhost' : host;
   const localWsUrl = `ws://${displayHost}:${actualPort}`;

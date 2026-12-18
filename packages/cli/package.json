@@ -11,6 +11,7 @@
   ],
   "scripts": {
     "build": "tsc && chmod +x dist/bin.js",
+    "test": "tsc test/cli.test.ts --outDir .test-dist --module NodeNext --moduleResolution NodeNext --target ES2022 --skipLibCheck && node --test .test-dist/cli.test.js && rm -rf .test-dist",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -19,6 +19,7 @@
   ],
   "scripts": {
     "build": "tsc && chmod +x dist/index.js",
+    "test": "tsc test/mcp.test.ts --outDir .test-dist --module NodeNext --moduleResolution NodeNext --target ES2022 --skipLibCheck && node --test .test-dist/mcp.test.js && rm -rf .test-dist",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
