@@ -159,13 +159,21 @@ export function App() {
       }
       const { shouldCompact } = await appendDelta(roomId, delta, cryptoKeyRef.current);
       if (shouldCompact) {
-        // Local compaction preserves tombstones so offline peers can still anti-entropy merge.
-        const localSafeSnapshot = await callWorker<Extract<WorkerResponse, { type: 'getDeltaForStateVector' }>>({
-          type: 'getDeltaForStateVector',
-          stateVector: new Uint8Array(0),
+        const svRes = await callWorker<Extract<WorkerResponse, { type: 'getStateVector' }>>({
+          type: 'getStateVector',
         });
-        if (localSafeSnapshot.delta.byteLength > 0) {
-          await saveSnapshot(roomId, localSafeSnapshot.delta, cryptoKeyRef.current);
+        const safeFrontier = transportRef.current?.getSafeFrontier(svRes.stateVector) ?? svRes.stateVector;
+        const [snapRes, undoRes] = await Promise.all([
+          callWorker<Extract<WorkerResponse, { type: 'compactSnapshotAt' }>>({
+            type: 'compactSnapshotAt',
+            stateVector: safeFrontier,
+          }),
+          callWorker<Extract<WorkerResponse, { type: 'serializeUndo' }>>({
+            type: 'serializeUndo',
+          }),
+        ]);
+        if (snapRes.snapshot.byteLength > 0) {
+          await saveSnapshot(roomId, snapRes.snapshot, cryptoKeyRef.current, undoRes.data);
         }
       }
     },
@@ -217,12 +225,24 @@ export function App() {
         setDecryptFailures((prev) => prev + persisted.decryptFailures);
       }
       if (persisted.snapshot && persisted.snapshot.byteLength > 0) {
-        await callWorker({ type: 'applyDelta', delta: persisted.snapshot });
+        const isCompactSnap =
+          persisted.snapshot.byteLength >= 3 &&
+          persisted.snapshot[0] === 0x5a &&
+          persisted.snapshot[1] === 0x53 &&
+          persisted.snapshot[2] === 0x01;
+        if (isCompactSnap) {
+          await callWorker({ type: 'applyCompactSnapshot', snapshot: persisted.snapshot });
+        } else {
+          await callWorker({ type: 'applyDelta', delta: persisted.snapshot });
+        }
       }
       for (const delta of persisted.deltas) {
         if (delta.byteLength > 0) {
           await callWorker({ type: 'applyDelta', delta });
         }
+      }
+      if (persisted.undoState && persisted.undoState.byteLength > 0) {
+        await callWorker({ type: 'deserializeUndo', data: persisted.undoState });
       }
       const [textRes, statsRes] = await Promise.all([
         callWorker<Extract<WorkerResponse, { type: 'getText' }>>({ type: 'getText' }),
