@@ -910,16 +910,20 @@ std::vector<Operation> YataDoc::delete_by_item_range(
 }
 
 std::vector<uint8_t> YataDoc::compact_snapshot() const {
-    return compact_snapshot(state_vector_);
+    return compact_snapshot_at(state_vector_);
 }
 
 std::vector<uint8_t> YataDoc::compact_snapshot(const StateVector& frontier) const {
+    return compact_snapshot_at(frontier);
+}
+
+std::vector<uint8_t> YataDoc::compact_snapshot_at(const StateVector& safe_frontier) const {
     std::vector<const Block*> kept;
     const LeafNode* leaf = head_leaf_;
     while (leaf != nullptr) {
         for (const Block* b : leaf->blocks) {
             if (b->is_deleted) {
-                auto fc = frontier.get(b->id.client_id);
+                auto fc = safe_frontier.get(b->id.client_id);
                 if (fc.has_value() && b->end_id().clock <= *fc) {
                     continue;
                 }
@@ -954,6 +958,9 @@ std::vector<uint8_t> YataDoc::compact_snapshot(const StateVector& frontier) cons
 }
 
 bool YataDoc::apply_compact_snapshot(std::span<const uint8_t> data) {
+    if (total_blocks_ > 0 || !state_vector_.empty()) {
+        return false;
+    }
     if (data.size() < 3 || data[0] != 0x5AU || data[1] != 0x53U || data[2] != 0x01U) {
         return false;
     }
