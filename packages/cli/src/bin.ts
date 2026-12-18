@@ -74,32 +74,44 @@ function encodeFrame(tag: number, payload: Uint8Array): Uint8Array {
   return frame;
 }
 
-function parseArgs(argv: string[]): { filePath: string; baseUrl: string; port: number } {
+function parseArgs(argv: string[]): {
+  filePath: string;
+  baseUrl: string;
+  host: string;
+  port: number;
+  relayUrl?: string;
+} {
   let filePath = '';
   let baseUrl = 'http://localhost:5173';
+  let host = '127.0.0.1';
   let port = 8080;
+  let relayUrl: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--url' && argv[i + 1]) {
       baseUrl = argv[++i];
+    } else if (arg === '--host' && argv[i + 1]) {
+      host = argv[++i];
     } else if (arg === '--port' && argv[i + 1]) {
       port = Number(argv[++i]) || 8080;
+    } else if (arg === '--relay' && argv[i + 1]) {
+      relayUrl = argv[++i];
     } else if (!arg.startsWith('-')) {
       filePath = arg;
     }
   }
 
   if (!filePath) {
-    console.error('Usage: zorv <file> [--url <web-url>] [--port <ws-port>]');
+    console.error('Usage: zorv <file> [--url <web-url>] [--host <addr>] [--port <num>] [--relay <wss-url>]');
     process.exit(1);
   }
 
-  return { filePath: resolve(filePath), baseUrl: baseUrl.replace(/\/+$/, ''), port };
+  return { filePath: resolve(filePath), baseUrl: baseUrl.replace(/\/+$/, ''), host, port, relayUrl };
 }
 
 async function main(): Promise<void> {
-  const { filePath, baseUrl, port } = parseArgs(process.argv.slice(2));
+  const { filePath, baseUrl, host, port, relayUrl } = parseArgs(process.argv.slice(2));
 
   if (!existsSync(filePath)) {
     writeFileSync(filePath, '', 'utf8');
@@ -120,9 +132,12 @@ async function main(): Promise<void> {
   const rawKey = new Uint8Array(await webcrypto.subtle.exportKey('raw', roomKey));
   const keyB64 = toBase64Url(rawKey);
 
-  const wss = new WebSocketServer({ port });
+  const wss = new WebSocketServer({ host, port });
   const actualPort = (wss.address() as { port: number }).port;
-  const wsParam = encodeURIComponent(`ws://localhost:${actualPort}`);
+  const displayHost = host === '0.0.0.0' || host === '127.0.0.1' ? 'localhost' : host;
+  const localWsUrl = `ws://${displayHost}:${actualPort}`;
+  const effectiveWsUrl = relayUrl ?? localWsUrl;
+  const wsParam = encodeURIComponent(effectiveWsUrl);
   const shareUrl = `${baseUrl}/?room=${roomId}&mode=ws-relay&ws=${wsParam}#key=${keyB64}`;
 
   let lastWrittenText = initialText;
@@ -244,7 +259,13 @@ async function main(): Promise<void> {
 
   console.log('');
   console.log(`Zorv E2EE live sync active for ${basename(filePath)} (${filePath})`);
-  console.log(`WebSocket sync relay: ws://localhost:${actualPort}`);
+  console.log(`WebSocket sync server listening on ws://${host}:${actualPort}`);
+  if (relayUrl) {
+    console.log(`Remote relay URL: ${relayUrl}`);
+  } else {
+    console.log('For remote teammates, expose this port via Cloudflare Tunnel:');
+    console.log(`  cloudflared tunnel --url http://localhost:${actualPort}`);
+  }
   console.log('');
   console.log('Shareable E2EE Room URL (copy & open in any browser):');
   console.log(`  ${shareUrl}`);
