@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getOrCreateRoomKeyFromHash } from '../net/crypto';
 import { P2PTransport, type TrafficEvent, type TransportMode } from '../net/transport';
 import type { DocStats, WorkerRequest, WorkerResponse } from '../worker/crdt.worker';
 import { appendDelta, loadRoomState, saveSnapshot } from '../worker/persistence';
@@ -81,10 +82,12 @@ export function App() {
   const [stats, setStats] = useState<DocStats>(INITIAL_STATS);
   const [trafficLog, setTrafficLog] = useState<TrafficEvent[]>([]);
   const [remoteCursorsMap, setRemoteCursorsMap] = useState<Record<string, RemotePeerCursor>>({});
+  const [cryptoKey, setCryptoKey] = useState<CryptoKey | null>(null);
 
   const editorRef = useRef<EditorPaneHandle | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const transportRef = useRef<P2PTransport | null>(null);
+  const cryptoKeyRef = useRef<CryptoKey | null>(null);
   const reqIdRef = useRef(0);
   const pendingRef = useRef(new Map<number, { resolve: (res: WorkerResponse) => void; reject: (err: Error) => void }>());
   const queueRef = useRef<Promise<void>>(Promise.resolve());
@@ -134,14 +137,14 @@ export function App() {
       if (delta.byteLength === 0) {
         return;
       }
-      const { shouldCompact } = await appendDelta(roomId, delta);
+      const { shouldCompact } = await appendDelta(roomId, delta, cryptoKeyRef.current);
       if (shouldCompact) {
         const snapRes = await callWorker<Extract<WorkerResponse, { type: 'getDeltaForStateVector' }>>({
           type: 'getDeltaForStateVector',
           stateVector: new Uint8Array(0),
         });
         if (snapRes.delta.byteLength > 0) {
-          await saveSnapshot(roomId, snapRes.delta);
+          await saveSnapshot(roomId, snapRes.delta, cryptoKeyRef.current);
         }
       }
     },
@@ -181,8 +184,13 @@ export function App() {
     let cancelled = false;
 
     void enqueue(async () => {
+      const roomKey = await getOrCreateRoomKeyFromHash();
+      cryptoKeyRef.current = roomKey;
+      if (!cancelled) {
+        setCryptoKey(roomKey);
+      }
       await callWorker({ type: 'init', clientId: identity.clientId });
-      const persisted = await loadRoomState(roomId);
+      const persisted = await loadRoomState(roomId, roomKey);
       if (persisted.snapshot && persisted.snapshot.byteLength > 0) {
         await callWorker({ type: 'applyDelta', delta: persisted.snapshot });
       }
@@ -222,6 +230,7 @@ export function App() {
       peerId: identity.peerId,
       mode: transportMode,
       signalingUrl: transportMode === 'webrtc' ? readSignalingUrl() : undefined,
+      cryptoKey,
       sync: {
         getStateVector: () =>
           enqueue(async () => {
@@ -305,7 +314,7 @@ export function App() {
       setConnectedPeers([]);
       setRemoteCursorsMap({});
     };
-  }, [ready, roomId, identity.peerId, transportMode, callWorker, enqueue, persistAndCompact, refreshStatsAndText]);
+  }, [ready, roomId, identity.peerId, transportMode, cryptoKey, callWorker, enqueue, persistAndCompact, refreshStatsAndText]);
 
   const handleLocalChanges = useCallback(
     (changes: LocalTextChange[]) => {
@@ -464,6 +473,7 @@ export function App() {
           onForceResync={handleForceResync}
           stats={stats}
           trafficLog={trafficLog}
+          e2eeActive={cryptoKey !== null}
         />
       </main>
     </div>
