@@ -1,4 +1,5 @@
 import type { DocStats } from '../worker/crdt.worker';
+import type { RoomKeyStatus } from '../net/crypto';
 import type { TrafficEvent, TransportMode } from '../net/transport';
 
 interface InspectorPanelProps {
@@ -18,7 +19,9 @@ interface InspectorPanelProps {
   onForceResync: () => void;
   stats: DocStats;
   trafficLog: TrafficEvent[];
-  e2eeActive: boolean;
+  roomKeyStatus: RoomKeyStatus;
+  decryptFailures: number;
+  hasWsRelay: boolean;
 }
 
 function formatKindTag(kind: TrafficEvent['kind']): { label: string; cls: string } {
@@ -55,7 +58,9 @@ export function InspectorPanel({
   onForceResync,
   stats,
   trafficLog,
-  e2eeActive,
+  roomKeyStatus,
+  decryptFailures,
+  hasWsRelay,
 }: InspectorPanelProps) {
   if (!open) {
     return null;
@@ -70,12 +75,25 @@ export function InspectorPanel({
   if (offline || connectionStatus === 'disconnected') {
     badgeLabel = 'Offline';
     badgeClass = 'conn-offline';
+  } else if (transportMode === 'ws-relay') {
+    badgeLabel = connectionStatus === 'connected' ? 'WebSocket Direct' : 'Connecting';
+    badgeClass = connectionStatus === 'connected' ? 'conn-webrtc' : 'conn-connecting';
   } else if (transportMode === 'broadcast') {
     badgeLabel = 'Local Multi-Tab';
     badgeClass = 'conn-broadcast';
   } else if (connectionStatus === 'connected') {
     badgeLabel = 'WebRTC P2P';
     badgeClass = 'conn-webrtc';
+  }
+
+  let e2eeLabel = 'AES-256-GCM Zero-Knowledge';
+  let e2eeClass = 'conn-webrtc';
+  if (roomKeyStatus === 'insecure-context') {
+    e2eeLabel = 'E2EE requires HTTPS or localhost';
+    e2eeClass = 'conn-offline';
+  } else if (roomKeyStatus === 'missing-or-invalid') {
+    e2eeLabel = 'E2EE Key Missing / Invalid';
+    e2eeClass = 'conn-offline';
   }
 
   return (
@@ -93,11 +111,20 @@ export function InspectorPanel({
             <span className="conn-badge-dot" />
             {badgeLabel}
           </span>
-          <span className={`conn-badge ${e2eeActive ? 'conn-webrtc' : 'conn-offline'}`}>
+          <span className={`conn-badge ${e2eeClass}`}>
             <span className="conn-badge-dot" />
-            {e2eeActive ? 'AES-256-GCM Zero-Knowledge' : 'E2EE Key Missing'}
+            {e2eeLabel}
           </span>
         </div>
+
+        {decryptFailures > 0 && (
+          <div className="conn-row" role="alert">
+            <span className="conn-badge conn-offline">
+              <span className="conn-badge-dot" />
+              {decryptFailures} frame{decryptFailures === 1 ? '' : 's'} failed decryption (wrong key or tampered)
+            </span>
+          </div>
+        )}
 
         <div className="segmented" role="group" aria-label="Transport Mode">
           <button
@@ -114,6 +141,15 @@ export function InspectorPanel({
           >
             Local Multi-Tab
           </button>
+          {hasWsRelay && (
+            <button
+              type="button"
+              className={`segmented-btn ${transportMode === 'ws-relay' ? 'active' : ''}`}
+              onClick={() => onModeChange('ws-relay')}
+            >
+              WebSocket Direct
+            </button>
+          )}
         </div>
       </section>
 
