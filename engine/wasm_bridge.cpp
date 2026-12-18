@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -29,11 +30,26 @@ struct DocHandle {
     std::string text_buf;
 };
 
+std::unordered_map<uint32_t, DocHandle*>& handle_table() {
+    static std::unordered_map<uint32_t, DocHandle*> table;
+    return table;
+}
+
+uint32_t& next_handle_id() {
+    static uint32_t next_id = 1;
+    return next_id;
+}
+
 DocHandle* from_handle(uint32_t handle) {
     if (handle == 0) {
         return nullptr;
     }
-    return reinterpret_cast<DocHandle*>(static_cast<uintptr_t>(handle));
+    auto& table = handle_table();
+    auto it = table.find(handle);
+    if (it == table.end()) {
+        return nullptr;
+    }
+    return it->second;
 }
 
 bool read_u8(std::span<const uint8_t>& input, uint8_t& out) {
@@ -127,12 +143,22 @@ void doc_free(void* ptr) {
 EMSCRIPTEN_KEEPALIVE
 uint32_t doc_create(uint64_t client_id) {
     auto* h = new DocHandle(client_id);
-    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h));
+    uint32_t id = next_handle_id()++;
+    if (id == 0) {
+        id = next_handle_id()++;
+    }
+    handle_table().emplace(id, h);
+    return id;
 }
 
 EMSCRIPTEN_KEEPALIVE
 void doc_destroy(uint32_t handle) {
-    delete from_handle(handle);
+    auto& table = handle_table();
+    auto it = table.find(handle);
+    if (it != table.end()) {
+        delete it->second;
+        table.erase(it);
+    }
 }
 
 EMSCRIPTEN_KEEPALIVE
