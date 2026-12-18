@@ -197,6 +197,16 @@ function encodeStateVectorMap(map: Map<bigint, number>): Uint8Array {
   return new Uint8Array(out);
 }
 
+function svHasNewerOps(remote: Map<bigint, number>, local: Map<bigint, number>): boolean {
+  for (const [cid, rClk] of remote.entries()) {
+    const lClk = local.get(cid);
+    if (lClk === undefined || rClk > lClk) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export class P2PTransport {
   private readonly roomId: string;
   private readonly peerId: string;
@@ -874,14 +884,22 @@ export class P2PTransport {
       this.peerStateVectors.set(peerId, parsedSv);
     }
     const delta = await this.sync.getDeltaForStateVector(remoteSv);
-    if (delta.byteLength === 0 || this.closed) {
-      return;
+    if (delta.byteLength > 0 && !this.closed) {
+      const body = this.cryptoKey ? await encryptFramePayload(this.cryptoKey, delta) : delta;
+      if (!this.closed) {
+        const frame = encodeFrame(FRAME_DELTA, body);
+        this.sendFrameToPeer(peerId, frame, 'delta', true);
+      }
     }
-    const body = this.cryptoKey ? await encryptFramePayload(this.cryptoKey, delta) : delta;
-    if (this.closed) {
-      return;
+    if (parsedSv && !this.closed && !this.offline) {
+      const localSvBytes = await this.sync.getStateVector();
+      const localMap = decodeStateVectorBytes(localSvBytes);
+      if (localMap && svHasNewerOps(parsedSv, localMap)) {
+        const svBody = this.cryptoKey ? await encryptFramePayload(this.cryptoKey, localSvBytes) : localSvBytes;
+        if (!this.closed && !this.offline) {
+          this.sendFrameToPeer(peerId, encodeFrame(FRAME_STATE_VECTOR, svBody), 'state-vector', true);
+        }
+      }
     }
-    const frame = encodeFrame(FRAME_DELTA, body);
-    this.sendFrameToPeer(peerId, frame, 'delta', true);
   }
 }
