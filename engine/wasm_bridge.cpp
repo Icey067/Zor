@@ -1,7 +1,10 @@
 #include "binary_codec.hpp"
+#include "marks.hpp"
 #include "types.hpp"
 #include "undo_manager.hpp"
 #include "yata_doc.hpp"
+#include "zorv_list.hpp"
+#include "zorv_map.hpp"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
@@ -30,8 +33,27 @@ struct DocHandle {
     std::string text_buf;
 };
 
-std::unordered_map<uint32_t, DocHandle*>& handle_table() {
-    static std::unordered_map<uint32_t, DocHandle*> table;
+struct MapHandle {
+    explicit MapHandle(uint64_t client_id) : map(client_id) {}
+    crdt::ZorvMap map;
+    std::vector<uint8_t> out_buf;
+};
+
+struct ListHandle {
+    explicit ListHandle(uint64_t client_id) : list(client_id) {}
+    crdt::ZorvList list;
+    std::vector<uint8_t> out_buf;
+};
+
+struct MarksHandle {
+    explicit MarksHandle(uint64_t client_id) : marks(client_id) {}
+    crdt::MarkSet marks;
+    std::vector<uint8_t> out_buf;
+};
+
+template <typename T>
+std::unordered_map<uint32_t, T*>& typed_table() {
+    static std::unordered_map<uint32_t, T*> table;
     return table;
 }
 
@@ -40,16 +62,38 @@ uint32_t& next_handle_id() {
     return next_id;
 }
 
-DocHandle* from_handle(uint32_t handle) {
+template <typename T>
+uint32_t register_handle(T* ptr) {
+    uint32_t id = next_handle_id()++;
+    if (id == 0) {
+        id = next_handle_id()++;
+    }
+    typed_table<T>().emplace(id, ptr);
+    return id;
+}
+
+template <typename T>
+T* lookup_handle(uint32_t handle) {
     if (handle == 0) {
         return nullptr;
     }
-    auto& table = handle_table();
+    auto& table = typed_table<T>();
     auto it = table.find(handle);
-    if (it == table.end()) {
-        return nullptr;
+    return it == table.end() ? nullptr : it->second;
+}
+
+template <typename T>
+void release_handle(uint32_t handle) {
+    auto& table = typed_table<T>();
+    auto it = table.find(handle);
+    if (it != table.end()) {
+        delete it->second;
+        table.erase(it);
     }
-    return it->second;
+}
+
+DocHandle* from_handle(uint32_t handle) {
+    return lookup_handle<DocHandle>(handle);
 }
 
 bool read_u8(std::span<const uint8_t>& input, uint8_t& out) {
@@ -142,23 +186,12 @@ void doc_free(void* ptr) {
 
 EMSCRIPTEN_KEEPALIVE
 uint32_t doc_create(uint64_t client_id) {
-    auto* h = new DocHandle(client_id);
-    uint32_t id = next_handle_id()++;
-    if (id == 0) {
-        id = next_handle_id()++;
-    }
-    handle_table().emplace(id, h);
-    return id;
+    return register_handle(new DocHandle(client_id));
 }
 
 EMSCRIPTEN_KEEPALIVE
 void doc_destroy(uint32_t handle) {
-    auto& table = handle_table();
-    auto it = table.find(handle);
-    if (it != table.end()) {
-        delete it->second;
-        table.erase(it);
-    }
+    release_handle<DocHandle>(handle);
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -406,6 +439,306 @@ uint32_t doc_apply_compact_snapshot(uint32_t handle, const uint8_t* data, size_t
         return 0;
     }
     return h->doc.apply_compact_snapshot(std::span<const uint8_t>(data, len)) ? 1U : 0U;
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t doc_compact_snapshot_at(uint32_t handle, const uint8_t* frontier_sv, size_t sv_len) {
+    DocHandle* h = from_handle(handle);
+    if (h == nullptr) {
+        return 0;
+    }
+    crdt::StateVector sv;
+    if (sv_len > 0) {
+        if (frontier_sv == nullptr) {
+            h->out_buf.clear();
+            return 0;
+        }
+        auto decoded = crdt::codec::decode_state_vector(std::span<const uint8_t>(frontier_sv, sv_len));
+        if (!decoded.has_value()) {
+            h->out_buf.clear();
+            return 0;
+        }
+        sv = std::move(*decoded);
+    }
+    h->out_buf = h->doc.compact_snapshot_at(sv);
+    return h->out_buf.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t doc_undo_serialize(uint32_t handle) {
+    DocHandle* h = from_handle(handle);
+    if (h == nullptr) {
+        return 0;
+    }
+    h->out_buf = h->undo.serialize();
+    return h->out_buf.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t doc_undo_deserialize(uint32_t handle, const uint8_t* data, size_t len) {
+    DocHandle* h = from_handle(handle);
+    if (h == nullptr || data == nullptr || len == 0) {
+        return 0;
+    }
+    return h->undo.deserialize(std::span<const uint8_t>(data, len)) ? 1U : 0U;
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t map_create(uint64_t client_id) {
+    return register_handle(new MapHandle(client_id));
+}
+
+EMSCRIPTEN_KEEPALIVE
+void map_destroy(uint32_t handle) {
+    release_handle<MapHandle>(handle);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void map_set(uint32_t handle, const char* key, size_t key_len, const char* val, size_t val_len) {
+    MapHandle* h = lookup_handle<MapHandle>(handle);
+    if (h == nullptr || key == nullptr) {
+        return;
+    }
+    std::string_view k(key, key_len);
+    std::string_view v = val != nullptr ? std::string_view(val, val_len) : std::string_view{};
+    h->map.set(k, v);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t map_has(uint32_t handle, const char* key, size_t key_len) {
+    MapHandle* h = lookup_handle<MapHandle>(handle);
+    if (h == nullptr || key == nullptr) {
+        return 0;
+    }
+    return h->map.has(std::string_view(key, key_len)) ? 1U : 0U;
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t map_get(uint32_t handle, const char* key, size_t key_len) {
+    MapHandle* h = lookup_handle<MapHandle>(handle);
+    if (h == nullptr || key == nullptr) {
+        return 0;
+    }
+    auto val = h->map.get(std::string_view(key, key_len));
+    if (!val.has_value()) {
+        h->out_buf.clear();
+        return 0;
+    }
+    h->out_buf.assign(val->begin(), val->end());
+    return h->out_buf.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void map_delete(uint32_t handle, const char* key, size_t key_len) {
+    MapHandle* h = lookup_handle<MapHandle>(handle);
+    if (h == nullptr || key == nullptr) {
+        return;
+    }
+    h->map.erase(std::string_view(key, key_len));
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t map_encode_delta(uint32_t handle) {
+    MapHandle* h = lookup_handle<MapHandle>(handle);
+    if (h == nullptr) {
+        return 0;
+    }
+    h->out_buf = crdt::codec::encode_map_delta(h->map);
+    return h->out_buf.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t map_apply_delta(uint32_t handle, const uint8_t* data, size_t len) {
+    MapHandle* h = lookup_handle<MapHandle>(handle);
+    if (h == nullptr || data == nullptr || len == 0) {
+        return 0;
+    }
+    return crdt::codec::apply_map_delta(h->map, std::span<const uint8_t>(data, len)) ? 1U : 0U;
+}
+
+EMSCRIPTEN_KEEPALIVE
+const uint8_t* map_get_out_ptr(uint32_t handle) {
+    MapHandle* h = lookup_handle<MapHandle>(handle);
+    return h == nullptr ? nullptr : h->out_buf.data();
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t list_create(uint64_t client_id) {
+    return register_handle(new ListHandle(client_id));
+}
+
+EMSCRIPTEN_KEEPALIVE
+void list_destroy(uint32_t handle) {
+    release_handle<ListHandle>(handle);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void list_insert(uint32_t handle, size_t index, const char* val, size_t val_len) {
+    ListHandle* h = lookup_handle<ListHandle>(handle);
+    if (h == nullptr) {
+        return;
+    }
+    std::string_view v = val != nullptr ? std::string_view(val, val_len) : std::string_view{};
+    h->list.insert(index, v);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t list_delete(uint32_t handle, size_t index) {
+    ListHandle* h = lookup_handle<ListHandle>(handle);
+    if (h == nullptr) {
+        return 0;
+    }
+    return h->list.erase(index).has_value() ? 1U : 0U;
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t list_size(uint32_t handle) {
+    ListHandle* h = lookup_handle<ListHandle>(handle);
+    return h == nullptr ? 0 : h->list.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t list_get(uint32_t handle, size_t index) {
+    ListHandle* h = lookup_handle<ListHandle>(handle);
+    if (h == nullptr) {
+        return 0;
+    }
+    auto val = h->list.get(index);
+    if (!val.has_value()) {
+        h->out_buf.clear();
+        return 0;
+    }
+    h->out_buf.assign(val->begin(), val->end());
+    return h->out_buf.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t list_encode_delta(uint32_t handle) {
+    ListHandle* h = lookup_handle<ListHandle>(handle);
+    if (h == nullptr) {
+        return 0;
+    }
+    h->out_buf = crdt::codec::encode_list_delta(h->list);
+    return h->out_buf.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t list_apply_delta(uint32_t handle, const uint8_t* data, size_t len) {
+    ListHandle* h = lookup_handle<ListHandle>(handle);
+    if (h == nullptr || data == nullptr || len == 0) {
+        return 0;
+    }
+    return crdt::codec::apply_list_delta(h->list, std::span<const uint8_t>(data, len)) ? 1U : 0U;
+}
+
+EMSCRIPTEN_KEEPALIVE
+const uint8_t* list_get_out_ptr(uint32_t handle) {
+    ListHandle* h = lookup_handle<ListHandle>(handle);
+    return h == nullptr ? nullptr : h->out_buf.data();
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t marks_create(uint64_t client_id) {
+    return register_handle(new MarksHandle(client_id));
+}
+
+EMSCRIPTEN_KEEPALIVE
+void marks_destroy(uint32_t handle) {
+    release_handle<MarksHandle>(handle);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void marks_add_mark(
+    uint32_t handle,
+    uint64_t start_cid,
+    uint32_t start_clk,
+    uint64_t end_cid,
+    uint32_t end_clk,
+    const char* attr,
+    size_t attr_len,
+    const char* val,
+    size_t val_len
+) {
+    MarksHandle* h = lookup_handle<MarksHandle>(handle);
+    if (h == nullptr || attr == nullptr) {
+        return;
+    }
+    std::string_view a(attr, attr_len);
+    std::string_view v = val != nullptr ? std::string_view(val, val_len) : std::string_view{};
+    h->marks.add_mark(crdt::ItemId{start_cid, start_clk}, crdt::ItemId{end_cid, end_clk}, a, v);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void marks_remove_mark(
+    uint32_t handle,
+    uint64_t start_cid,
+    uint32_t start_clk,
+    uint64_t end_cid,
+    uint32_t end_clk,
+    const char* attr,
+    size_t attr_len
+) {
+    MarksHandle* h = lookup_handle<MarksHandle>(handle);
+    if (h == nullptr || attr == nullptr) {
+        return;
+    }
+    h->marks.remove_mark(
+        crdt::ItemId{start_cid, start_clk},
+        crdt::ItemId{end_cid, end_clk},
+        std::string_view(attr, attr_len)
+    );
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t marks_get_marks_at(uint32_t handle, uint32_t doc_handle, size_t index) {
+    MarksHandle* h = lookup_handle<MarksHandle>(handle);
+    DocHandle* dh = from_handle(doc_handle);
+    if (h == nullptr || dh == nullptr) {
+        return 0;
+    }
+    auto resolved = h->marks.resolve(dh->doc);
+    std::vector<crdt::ResolvedMark> matching;
+    for (const auto& m : resolved) {
+        if (m.start_index <= index && index < m.end_index) {
+            matching.push_back(m);
+        }
+    }
+    h->out_buf.clear();
+    crdt::codec::write_varint_u64(h->out_buf, static_cast<uint64_t>(matching.size()));
+    for (const auto& m : matching) {
+        crdt::codec::write_varint_u64(h->out_buf, static_cast<uint64_t>(m.start_index));
+        crdt::codec::write_varint_u64(h->out_buf, static_cast<uint64_t>(m.end_index));
+        crdt::codec::write_varint_u64(h->out_buf, static_cast<uint64_t>(m.attr.size()));
+        h->out_buf.insert(h->out_buf.end(), m.attr.begin(), m.attr.end());
+        crdt::codec::write_varint_u64(h->out_buf, static_cast<uint64_t>(m.value.size()));
+        h->out_buf.insert(h->out_buf.end(), m.value.begin(), m.value.end());
+    }
+    return h->out_buf.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t marks_encode(uint32_t handle) {
+    MarksHandle* h = lookup_handle<MarksHandle>(handle);
+    if (h == nullptr) {
+        return 0;
+    }
+    h->out_buf = crdt::codec::encode_marks_delta(h->marks);
+    return h->out_buf.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t marks_decode(uint32_t handle, const uint8_t* data, size_t len) {
+    MarksHandle* h = lookup_handle<MarksHandle>(handle);
+    if (h == nullptr || data == nullptr || len == 0) {
+        return 0;
+    }
+    return crdt::codec::apply_marks_delta(h->marks, std::span<const uint8_t>(data, len)) ? 1U : 0U;
+}
+
+EMSCRIPTEN_KEEPALIVE
+const uint8_t* marks_get_out_ptr(uint32_t handle) {
+    MarksHandle* h = lookup_handle<MarksHandle>(handle);
+    return h == nullptr ? nullptr : h->out_buf.data();
 }
 
 }
