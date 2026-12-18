@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,6 +25,9 @@ public:
     bool can_undo() const;
     bool can_redo() const;
     void clear();
+
+    std::vector<uint8_t> serialize() const;
+    bool deserialize(std::span<const uint8_t> data);
 
 private:
     struct UndoSegment {
