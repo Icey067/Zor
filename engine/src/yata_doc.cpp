@@ -449,7 +449,14 @@ Operation YataDoc::local_insert(size_t index, std::string_view text) {
 }
 
 std::vector<Operation> YataDoc::local_delete(size_t index, size_t len) {
+    return local_delete(index, len, nullptr);
+}
+
+std::vector<Operation> YataDoc::local_delete(size_t index, size_t len, std::string* deleted_text) {
     std::vector<Operation> ops;
+    if (deleted_text != nullptr) {
+        deleted_text->clear();
+    }
     if (len == 0 || index >= total_active_chars_) {
         return ops;
     }
@@ -483,6 +490,9 @@ std::vector<Operation> YataDoc::local_delete(size_t index, size_t len) {
             ops.back().delete_len += op.delete_len;
         } else {
             ops.push_back(std::move(op));
+        }
+        if (deleted_text != nullptr) {
+            deleted_text->append(cur_blk->text);
         }
         mark_block_deleted(cur_blk);
         remaining -= del_len;
