@@ -6,10 +6,12 @@
     "packages/core",
     "packages/codemirror",
     "packages/cli",
+    "packages/mcp",
+    "packages/adapters",
     "web"
   ],
   "scripts": {
-    "build": "npm run build --workspace=@zorv/core && npm run build --workspace=@zorv/codemirror && npm run build --workspace=@zorv/cli && npm run build --workspace=crdt-studio-web",
-    "typecheck": "npm run typecheck --workspace=@zorv/core && npm run typecheck --workspace=@zorv/codemirror && npm run typecheck --workspace=@zorv/cli && npm run typecheck --workspace=crdt-studio-web"
+    "build": "npm run build --workspace=@zorv/core && npm run build --workspace=@zorv/codemirror && npm run build --workspace=@zorv/cli && npm run build --workspace=@zorv/mcp && npm run build --workspace=@zorv/adapters && npm run build --workspace=crdt-studio-web",
+    "typecheck": "npm run typecheck --workspace=@zorv/core && npm run typecheck --workspace=@zorv/codemirror && npm run typecheck --workspace=@zorv/cli && npm run typecheck --workspace=@zorv/mcp && npm run typecheck --workspace=@zorv/adapters && npm run typecheck --workspace=crdt-studio-web"
   }
 }
