@@ -105,7 +105,10 @@ Both platforms provide free static hosting with automatic HTTPS and global CDN:
 - **Render**: Create a new **Web Service** from the repository, set **Root Directory** to `signaling`, Runtime to **Docker**, and select the Free instance tier.
 - **Fly.io**: Run `fly launch` inside `signaling/` using `signaling/Dockerfile` (exposed port `8080`).
 
-Set the resulting `wss://...` signaling URL in the frontend connection settings when deploying across devices.
+Set the resulting `wss://...` signaling URL in `VITE_SIGNALING_URL` (see [web/.env.example](./web/.env.example)) when deploying across devices.
+
+### NAT Traversal & TURN Relay
+By default, WebRTC uses `stun:stun.l.google.com:19302` for ICE discovery. Peers behind symmetric NATs or strict corporate firewalls require a TURN relay—configure `VITE_TURN_URL`, `VITE_TURN_USER`, and `VITE_TURN_PASS` in your deployment environment (no hardcoded public TURN credentials are baked into the client bundle).
 
 ## Benchmark Results
 

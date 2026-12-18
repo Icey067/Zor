@@ -28,6 +28,14 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
 const MAX_PAYLOAD_BYTES = 64 * 1024;
 const RATE_LIMIT_WINDOW_MS = 10_000;
 const RATE_LIMIT_MAX_MSGS = 60;
+const MAX_ROOMS = Number.parseInt(process.env.MAX_ROOMS ?? '500', 10) || 500;
+const MAX_PEERS_PER_ROOM = Number.parseInt(process.env.MAX_PEERS_PER_ROOM ?? '16', 10) || 16;
+const ALLOWED_ORIGINS = new Set(
+  (process.env.ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0),
+);
 
 function checkRateLimit(ws: ClientSocket): boolean {
   const now = Date.now();
@@ -78,12 +86,24 @@ function handleJoinRoom(ws: ClientSocket, msg: JoinRoomMessage): void {
 
   let room = rooms.get(msg.roomId);
   if (!room) {
+    if (rooms.size >= MAX_ROOMS) {
+      console.warn(JSON.stringify({ event: 'room_limit_reached', maxRooms: MAX_ROOMS, roomId: msg.roomId }));
+      ws.close(1013, 'Server room capacity reached');
+      return;
+    }
     room = new Map<string, ClientSocket>();
     rooms.set(msg.roomId, room);
   }
 
   const existingPeers = Array.from(room.keys()).filter((id) => id !== msg.peerId);
   const previous = room.get(msg.peerId);
+  if (!previous && room.size >= MAX_PEERS_PER_ROOM) {
+    console.warn(
+      JSON.stringify({ event: 'peer_limit_reached', maxPeers: MAX_PEERS_PER_ROOM, roomId: msg.roomId }),
+    );
+    ws.close(1013, 'Room peer capacity reached');
+    return;
+  }
   if (previous && previous !== ws) {
     previous.roomId = undefined;
     previous.peerId = undefined;
@@ -142,7 +162,15 @@ const server = createServer((req, res) => {
 
 const wss = new WebSocketServer({ server, maxPayload: MAX_PAYLOAD_BYTES });
 
-wss.on('connection', (rawWs) => {
+wss.on('connection', (rawWs, req) => {
+  if (ALLOWED_ORIGINS.size > 0) {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    if (!ALLOWED_ORIGINS.has(origin)) {
+      console.warn(JSON.stringify({ event: 'origin_rejected', origin }));
+      rawWs.close(1008, 'Origin not allowed');
+      return;
+    }
+  }
   const ws = rawWs as ClientSocket;
   ws.isAlive = true;
 
