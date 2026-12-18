@@ -103,6 +103,8 @@ export function App() {
   const [cryptoKey, setCryptoKey] = useState<CryptoKey | null>(null);
   const [roomKeyStatus, setRoomKeyStatus] = useState<RoomKeyStatus>('active');
   const [decryptFailures, setDecryptFailures] = useState(0);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
 
   const editorRef = useRef<EditorPaneHandle | null>(null);
   const workerRef = useRef<Worker | null>(null);
@@ -139,12 +141,15 @@ export function App() {
 
   const refreshStatsAndText = useCallback(
     async (syncEditor: boolean) => {
-      const [statsRes, textRes] = await Promise.all([
+      const [statsRes, textRes, undoRes] = await Promise.all([
         callWorker<Extract<WorkerResponse, { type: 'getStats' }>>({ type: 'getStats' }),
         callWorker<Extract<WorkerResponse, { type: 'getText' }>>({ type: 'getText' }),
+        callWorker<Extract<WorkerResponse, { type: 'getUndoState' }>>({ type: 'getUndoState' }),
       ]);
       setStats(statsRes.stats);
       setPreviewText(textRes.text);
+      setCanUndo(undoRes.canUndo);
+      setCanRedo(undoRes.canRedo);
       if (syncEditor) {
         editorRef.current?.applyRemoteText(textRes.text);
       }
@@ -244,14 +249,17 @@ export function App() {
       if (persisted.undoState && persisted.undoState.byteLength > 0) {
         await callWorker({ type: 'deserializeUndo', data: persisted.undoState });
       }
-      const [textRes, statsRes] = await Promise.all([
+      const [textRes, statsRes, undoRes] = await Promise.all([
         callWorker<Extract<WorkerResponse, { type: 'getText' }>>({ type: 'getText' }),
         callWorker<Extract<WorkerResponse, { type: 'getStats' }>>({ type: 'getStats' }),
+        callWorker<Extract<WorkerResponse, { type: 'getUndoState' }>>({ type: 'getUndoState' }),
       ]);
       if (!cancelled) {
         setInitialText(textRes.text);
         setPreviewText(textRes.text);
         setStats(statsRes.stats);
+        setCanUndo(undoRes.canUndo);
+        setCanRedo(undoRes.canRedo);
         setReady(true);
       }
     });
@@ -493,6 +501,24 @@ export function App() {
         </div>
 
         <div className="topbar-right">
+          <button
+            type="button"
+            className="btn"
+            disabled={!ready || !canUndo}
+            onClick={handleUndo}
+            title="Undo (Ctrl+Z / Cmd+Z)"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={!ready || !canRedo}
+            onClick={handleRedo}
+            title="Redo (Ctrl+Shift+Z / Ctrl+Y)"
+          >
+            Redo
+          </button>
           <button
             type="button"
             className={`btn ${showPreview ? 'btn-active' : ''}`}
