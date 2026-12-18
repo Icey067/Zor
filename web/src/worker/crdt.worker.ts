@@ -11,6 +11,8 @@ export type WorkerRequest =
   | { id?: number | string; type: 'getStateVector' }
   | { id?: number | string; type: 'getText' }
   | { id?: number | string; type: 'getStats' }
+  | { id?: number | string; type: 'undo' }
+  | { id?: number | string; type: 'redo' }
   | { id?: number | string; type: 'destroy' };
 
 export type WorkerResponse =
@@ -22,6 +24,8 @@ export type WorkerResponse =
   | { id?: number | string; type: 'getStateVector'; stateVector: Uint8Array }
   | { id?: number | string; type: 'getText'; text: string }
   | { id?: number | string; type: 'getStats'; stats: DocStats }
+  | { id?: number | string; type: 'undo'; delta: Uint8Array }
+  | { id?: number | string; type: 'redo'; delta: Uint8Array }
   | { id?: number | string; type: 'destroy'; ok: true }
   | { id?: number | string; type: 'error'; error: string };
 
@@ -71,6 +75,14 @@ async function handleRequest(req: WorkerRequest): Promise<{ response: WorkerResp
     case 'getStats': {
       const stats = requireDoc().getStats();
       return { response: { id: req.id, type: 'getStats', stats } };
+    }
+    case 'undo': {
+      const delta = requireDoc().undo();
+      return { response: { id: req.id, type: 'undo', delta }, transfer: [delta.buffer] };
+    }
+    case 'redo': {
+      const delta = requireDoc().redo();
+      return { response: { id: req.id, type: 'redo', delta }, transfer: [delta.buffer] };
     }
     case 'destroy': {
       if (doc !== null) {
