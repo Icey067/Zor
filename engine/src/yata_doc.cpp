@@ -1,4 +1,5 @@
 #include "yata_doc.hpp"
+#include "binary_codec.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -835,6 +836,244 @@ std::vector<Operation> YataDoc::collect_deletes() const {
         }
     }
     return deletes;
+}
+
+bool YataDoc::is_item_active(ItemId id) const {
+    auto [blk, off] = find_block_at(id);
+    (void)off;
+    return blk != nullptr && !blk->is_deleted;
+}
+
+std::optional<size_t> YataDoc::index_of_item(ItemId id) const {
+    auto [blk, off] = find_block_at(id);
+    if (blk == nullptr) {
+        return std::nullopt;
+    }
+    size_t idx = blk->is_deleted ? 0 : off;
+    const LeafNode* leaf = blk->leaf;
+    for (size_t i = 0; i < blk->leaf_idx; ++i) {
+        idx += leaf->blocks[i]->active_len();
+    }
+    const TreeNode* cur = leaf;
+    while (cur->parent != nullptr) {
+        const InternalNode* parent = cur->parent;
+        for (size_t i = 0; i < parent->children.size(); ++i) {
+            if (parent->children[i] == cur) {
+                break;
+            }
+            idx += parent->active_chars[i];
+        }
+        cur = parent;
+    }
+    return idx;
+}
+
+std::vector<Operation> YataDoc::delete_by_item_range(
+    ItemId start,
+    uint32_t len,
+    std::vector<std::pair<ItemId, std::string>>* deleted_segments
+) {
+    std::vector<Operation> out;
+    if (len == 0) {
+        return out;
+    }
+    uint32_t cur = start.clock;
+    uint32_t end = start.clock + len;
+    while (cur < end) {
+        auto [blk, off] = find_block_at(ItemId{start.client_id, cur});
+        if (blk == nullptr) {
+            ++cur;
+            continue;
+        }
+        if (off > 0) {
+            blk = split_block(blk, off);
+        }
+        uint32_t rem = end - cur;
+        if (blk->text.size() > rem) {
+            split_block(blk, rem);
+        }
+        uint32_t seg_len = static_cast<uint32_t>(blk->text.size());
+        if (!blk->is_deleted) {
+            if (deleted_segments != nullptr) {
+                deleted_segments->emplace_back(blk->id, blk->text);
+            }
+            mark_block_deleted(blk);
+            Operation del;
+            del.kind = Operation::Kind::Delete;
+            del.id = blk->id;
+            del.delete_len = seg_len;
+            out.push_back(std::move(del));
+        }
+        cur += seg_len;
+    }
+    return out;
+}
+
+std::vector<uint8_t> YataDoc::compact_snapshot() const {
+    return compact_snapshot(state_vector_);
+}
+
+std::vector<uint8_t> YataDoc::compact_snapshot(const StateVector& frontier) const {
+    std::vector<const Block*> kept;
+    const LeafNode* leaf = head_leaf_;
+    while (leaf != nullptr) {
+        for (const Block* b : leaf->blocks) {
+            if (b->is_deleted) {
+                auto fc = frontier.get(b->id.client_id);
+                if (fc.has_value() && b->end_id().clock <= *fc) {
+                    continue;
+                }
+            }
+            kept.push_back(b);
+        }
+        leaf = leaf->next;
+    }
+
+    std::vector<uint8_t> out;
+    out.push_back(0x5AU);
+    out.push_back(0x53U);
+    out.push_back(0x01U);
+
+    std::vector<uint8_t> sv_bytes = crdt::codec::encode_state_vector(state_vector_);
+    crdt::codec::write_varint_u64(out, static_cast<uint64_t>(sv_bytes.size()));
+    out.insert(out.end(), sv_bytes.begin(), sv_bytes.end());
+
+    crdt::codec::write_varint_u64(out, static_cast<uint64_t>(kept.size()));
+    for (const Block* b : kept) {
+        Operation op;
+        op.kind = Operation::Kind::Insert;
+        op.id = b->id;
+        op.left_origin = b->left_origin;
+        op.right_origin = b->right_origin;
+        op.text = b->text;
+        std::vector<uint8_t> op_bytes = crdt::codec::encode_operation(op);
+        out.insert(out.end(), op_bytes.begin(), op_bytes.end());
+        out.push_back(b->is_deleted ? 1U : 0U);
+    }
+    return out;
+}
+
+bool YataDoc::apply_compact_snapshot(std::span<const uint8_t> data) {
+    if (data.size() < 3 || data[0] != 0x5AU || data[1] != 0x53U || data[2] != 0x01U) {
+        return false;
+    }
+    data = data.subspan(3);
+
+    uint64_t sv_len = 0;
+    if (!crdt::codec::read_varint_u64(data, sv_len) || sv_len > data.size()) {
+        return false;
+    }
+    auto sv_opt = crdt::codec::decode_state_vector(data.subspan(0, static_cast<size_t>(sv_len)));
+    if (!sv_opt.has_value()) {
+        return false;
+    }
+    data = data.subspan(static_cast<size_t>(sv_len));
+
+    uint64_t count = 0;
+    if (!crdt::codec::read_varint_u64(data, count) || count > data.size()) {
+        return false;
+    }
+
+    struct SnapBlock {
+        Operation op;
+        bool deleted;
+    };
+    std::vector<SnapBlock> blocks;
+    blocks.reserve(static_cast<size_t>(count));
+
+    for (uint64_t i = 0; i < count; ++i) {
+        uint8_t flags = 0;
+        if (data.empty()) {
+            return false;
+        }
+        flags = data.front();
+        data = data.subspan(1);
+        if ((flags & 0x01U) != 0) {
+            return false;
+        }
+        Operation op;
+        op.kind = Operation::Kind::Insert;
+        if (!crdt::codec::read_varint_u64(data, op.id.client_id) ||
+            !crdt::codec::read_varint_u32(data, op.id.clock)) {
+            return false;
+        }
+        if ((flags & 0x02U) != 0) {
+            ItemId left{};
+            if (!crdt::codec::read_varint_u64(data, left.client_id) ||
+                !crdt::codec::read_varint_u32(data, left.clock)) {
+                return false;
+            }
+            op.left_origin = left;
+        }
+        if ((flags & 0x04U) != 0) {
+            ItemId right{};
+            if (!crdt::codec::read_varint_u64(data, right.client_id) ||
+                !crdt::codec::read_varint_u32(data, right.clock)) {
+                return false;
+            }
+            op.right_origin = right;
+        }
+        uint64_t text_len = 0;
+        if (!crdt::codec::read_varint_u64(data, text_len) || text_len > data.size()) {
+            return false;
+        }
+        op.text.assign(reinterpret_cast<const char*>(data.data()), static_cast<size_t>(text_len));
+        data = data.subspan(static_cast<size_t>(text_len));
+        if (data.empty()) {
+            return false;
+        }
+        uint8_t del_flag = data.front();
+        data = data.subspan(1);
+        if (del_flag > 1U) {
+            return false;
+        }
+        blocks.push_back(SnapBlock{std::move(op), del_flag == 1U});
+    }
+
+    if (!data.empty()) {
+        return false;
+    }
+
+    for (const auto& [cid, clock] : sv_opt->entries()) {
+        state_vector_.update(cid, clock);
+        if (cid == client_id_ && clock >= next_local_clock_) {
+            next_local_clock_ = clock + 1;
+        }
+    }
+
+    for (const auto& sb : blocks) {
+        if (has_id(sb.op.id)) {
+            continue;
+        }
+        Block* prev_blk = nullptr;
+        if (sb.op.left_origin.has_value()) {
+            auto [lblk, loff] = find_block_at(*sb.op.left_origin);
+            if (lblk != nullptr) {
+                if (loff + 1 < lblk->text.size()) {
+                    split_block(lblk, loff + 1);
+                }
+                prev_blk = lblk;
+            } else {
+                prev_blk = nullptr;
+                const LeafNode* cur_leaf = head_leaf_;
+                while (cur_leaf != nullptr) {
+                    if (!cur_leaf->blocks.empty()) {
+                        prev_blk = cur_leaf->blocks.back();
+                    }
+                    cur_leaf = cur_leaf->next;
+                }
+            }
+        }
+        Block* nb = allocate_block(sb.op.id, sb.op.left_origin, sb.op.right_origin, sb.op.text, sb.deleted);
+        insert_block_after(prev_blk, nb);
+        if (sb.deleted) {
+            total_tombstone_chars_ += sb.op.text.size();
+        } else {
+            total_active_chars_ += sb.op.text.size();
+        }
+    }
+
+    return true;
 }
 
 }
