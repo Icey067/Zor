@@ -1,5 +1,6 @@
 #include "binary_codec.hpp"
 #include "types.hpp"
+#include "undo_manager.hpp"
 #include "yata_doc.hpp"
 
 #ifdef __EMSCRIPTEN__
@@ -20,9 +21,10 @@
 namespace {
 
 struct DocHandle {
-    explicit DocHandle(uint64_t client_id) : doc(client_id) {}
+    explicit DocHandle(uint64_t client_id) : doc(client_id), undo(doc) {}
 
     crdt::YataDoc doc;
+    crdt::UndoManager undo;
     std::vector<uint8_t> out_buf;
     std::string text_buf;
 };
@@ -143,7 +145,7 @@ size_t doc_local_insert(uint32_t handle, size_t index, const char* utf8, size_t 
         h->out_buf.clear();
         return 0;
     }
-    crdt::Operation op = h->doc.local_insert(index, std::string_view(utf8, len));
+    crdt::Operation op = h->undo.local_insert(index, std::string_view(utf8, len));
     std::vector<crdt::Operation> inserts;
     inserts.push_back(std::move(op));
     std::vector<crdt::Operation> deletes;
@@ -157,7 +159,7 @@ size_t doc_local_delete(uint32_t handle, size_t index, size_t len) {
     if (h == nullptr) {
         return 0;
     }
-    std::vector<crdt::Operation> deletes = h->doc.local_delete(index, len);
+    std::vector<crdt::Operation> deletes = h->undo.local_delete(index, len);
     if (deletes.empty()) {
         h->out_buf.clear();
         return 0;
@@ -299,6 +301,85 @@ void doc_get_stats(uint32_t handle, uint32_t* out_stats_6) {
     out_stats_6[3] = static_cast<uint32_t>(stats.pending_ops);
     out_stats_6[4] = static_cast<uint32_t>(stats.active_chars + stats.tombstone_chars);
     out_stats_6[5] = static_cast<uint32_t>(full_delta.size());
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t doc_undo(uint32_t handle) {
+    DocHandle* h = from_handle(handle);
+    if (h == nullptr) {
+        return 0;
+    }
+    std::vector<crdt::Operation> ops = h->undo.undo();
+    if (ops.empty()) {
+        h->out_buf.clear();
+        return 0;
+    }
+    std::vector<crdt::Operation> inserts;
+    std::vector<crdt::Operation> deletes;
+    for (auto& op : ops) {
+        if (op.kind == crdt::Operation::Kind::Insert) {
+            inserts.push_back(std::move(op));
+        } else {
+            deletes.push_back(std::move(op));
+        }
+    }
+    write_delta_from_ops(h->out_buf, inserts, deletes);
+    return h->out_buf.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t doc_redo(uint32_t handle) {
+    DocHandle* h = from_handle(handle);
+    if (h == nullptr) {
+        return 0;
+    }
+    std::vector<crdt::Operation> ops = h->undo.redo();
+    if (ops.empty()) {
+        h->out_buf.clear();
+        return 0;
+    }
+    std::vector<crdt::Operation> inserts;
+    std::vector<crdt::Operation> deletes;
+    for (auto& op : ops) {
+        if (op.kind == crdt::Operation::Kind::Insert) {
+            inserts.push_back(std::move(op));
+        } else {
+            deletes.push_back(std::move(op));
+        }
+    }
+    write_delta_from_ops(h->out_buf, inserts, deletes);
+    return h->out_buf.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t doc_can_undo(uint32_t handle) {
+    DocHandle* h = from_handle(handle);
+    return (h != nullptr && h->undo.can_undo()) ? 1U : 0U;
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t doc_can_redo(uint32_t handle) {
+    DocHandle* h = from_handle(handle);
+    return (h != nullptr && h->undo.can_redo()) ? 1U : 0U;
+}
+
+EMSCRIPTEN_KEEPALIVE
+size_t doc_compact_snapshot(uint32_t handle) {
+    DocHandle* h = from_handle(handle);
+    if (h == nullptr) {
+        return 0;
+    }
+    h->out_buf = h->doc.compact_snapshot();
+    return h->out_buf.size();
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t doc_apply_compact_snapshot(uint32_t handle, const uint8_t* data, size_t len) {
+    DocHandle* h = from_handle(handle);
+    if (h == nullptr || data == nullptr || len == 0) {
+        return 0;
+    }
+    return h->doc.apply_compact_snapshot(std::span<const uint8_t>(data, len)) ? 1U : 0U;
 }
 
 }
