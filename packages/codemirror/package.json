@@ -16,6 +16,7 @@
   ],
   "scripts": {
     "build": "tsc",
+    "test": "tsc test/codemirror.test.ts --outDir .test-dist --module NodeNext --moduleResolution NodeNext --target ES2022 --skipLibCheck && node --test .test-dist/codemirror.test.js && rm -rf .test-dist",
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
