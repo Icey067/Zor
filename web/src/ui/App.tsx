@@ -1,0 +1,471 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { P2PTransport, type TrafficEvent, type TransportMode } from '../net/transport';
+import type { DocStats, WorkerRequest, WorkerResponse } from '../worker/crdt.worker';
+import { appendDelta, loadRoomState, saveSnapshot } from '../worker/persistence';
+import { EditorPane, type EditorPaneHandle, type LocalTextChange, type RemotePeerCursor } from './EditorPane';
+import { InspectorPanel } from './InspectorPanel';
+import { MarkdownPreview } from './MarkdownPreview';
+
+const PEER_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#bc8cff', '#ff7b72', '#39d353', '#f778ba'];
+
+const INITIAL_STATS: DocStats = {
+  activeChars: 0,
+  tombstoneChars: 0,
+  blockCount: 0,
+  pendingOps: 0,
+  rawBytes: 0,
+  compressedBytes: 0,
+};
+
+function generateRoomId(): string {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `studio-${hex}`;
+}
+
+function getOrCreateRoomId(): string {
+  const url = new URL(window.location.href);
+  const existing = url.searchParams.get('room')?.trim();
+  if (existing) {
+    return existing;
+  }
+  const generated = generateRoomId();
+  url.searchParams.set('room', generated);
+  window.history.replaceState(null, '', url.toString());
+  return generated;
+}
+
+function generateIdentity(): { clientId: string; peerId: string } {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return {
+    clientId: BigInt(`0x${hex}`).toString(),
+    peerId: `peer-${hex.slice(0, 8)}`,
+  };
+}
+
+function colorForPeer(peerId: string): string {
+  let hash = 0;
+  for (let i = 0; i < peerId.length; i += 1) {
+    hash = (hash * 31 + peerId.charCodeAt(i)) >>> 0;
+  }
+  return PEER_COLORS[hash % PEER_COLORS.length];
+}
+
+function readSignalingUrl(): string {
+  const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
+  return meta.env?.VITE_SIGNALING_URL?.trim() || 'ws://localhost:8080';
+}
+
+export function App() {
+  const [roomId] = useState<string>(() => getOrCreateRoomId());
+  const identity = useMemo(() => generateIdentity(), []);
+
+  const [ready, setReady] = useState(false);
+  const [initialText, setInitialText] = useState('');
+  const [previewText, setPreviewText] = useState('');
+  const [showPreview, setShowPreview] = useState(true);
+  const [showInspector, setShowInspector] = useState(true);
+  const [copied, setCopied] = useState(false);
+
+  const [transportMode, setTransportMode] = useState<TransportMode>('broadcast');
+  const [connectionStatus, setConnectionStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const [connectedPeers, setConnectedPeers] = useState<string[]>([]);
+  const [offline, setOffline] = useState(false);
+  const [latencyMs, setLatencyMs] = useState(0);
+  const [reorderEnabled, setReorderEnabled] = useState(false);
+  const [dropRate, setDropRate] = useState(0);
+
+  const [stats, setStats] = useState<DocStats>(INITIAL_STATS);
+  const [trafficLog, setTrafficLog] = useState<TrafficEvent[]>([]);
+  const [remoteCursorsMap, setRemoteCursorsMap] = useState<Record<string, RemotePeerCursor>>({});
+
+  const editorRef = useRef<EditorPaneHandle | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+  const transportRef = useRef<P2PTransport | null>(null);
+  const reqIdRef = useRef(0);
+  const pendingRef = useRef(new Map<number, { resolve: (res: WorkerResponse) => void; reject: (err: Error) => void }>());
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const lastCursorSentRef = useRef<number>(0);
+
+  const callWorker = useCallback(<T extends WorkerResponse>(req: WorkerRequest): Promise<T> => {
+    const worker = workerRef.current;
+    if (!worker) {
+      return Promise.reject(new Error('CRDT worker not initialized'));
+    }
+    const id = ++reqIdRef.current;
+    return new Promise<T>((resolve, reject) => {
+      pendingRef.current.set(id, {
+        resolve: (res) => resolve(res as T),
+        reject,
+      });
+      worker.postMessage({ ...req, id });
+    });
+  }, []);
+
+  const enqueue = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    const next = queueRef.current.then(task, task);
+    queueRef.current = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }, []);
+
+  const refreshStatsAndText = useCallback(
+    async (syncEditor: boolean) => {
+      const [statsRes, textRes] = await Promise.all([
+        callWorker<Extract<WorkerResponse, { type: 'getStats' }>>({ type: 'getStats' }),
+        callWorker<Extract<WorkerResponse, { type: 'getText' }>>({ type: 'getText' }),
+      ]);
+      setStats(statsRes.stats);
+      setPreviewText(textRes.text);
+      if (syncEditor) {
+        editorRef.current?.applyRemoteText(textRes.text);
+      }
+    },
+    [callWorker],
+  );
+
+  const persistAndCompact = useCallback(
+    async (delta: Uint8Array) => {
+      if (delta.byteLength === 0) {
+        return;
+      }
+      const { shouldCompact } = await appendDelta(roomId, delta);
+      if (shouldCompact) {
+        const snapRes = await callWorker<Extract<WorkerResponse, { type: 'getDeltaForStateVector' }>>({
+          type: 'getDeltaForStateVector',
+          stateVector: new Uint8Array(0),
+        });
+        if (snapRes.delta.byteLength > 0) {
+          await saveSnapshot(roomId, snapRes.delta);
+        }
+      }
+    },
+    [callWorker, roomId],
+  );
+
+  useEffect(() => {
+    const worker = new Worker(new URL('../worker/crdt.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    workerRef.current = worker;
+
+    worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      const res = event.data;
+      if (typeof res.id !== 'number') {
+        return;
+      }
+      const entry = pendingRef.current.get(res.id);
+      if (!entry) {
+        return;
+      }
+      pendingRef.current.delete(res.id);
+      if (res.type === 'error') {
+        entry.reject(new Error(res.error));
+      } else {
+        entry.resolve(res);
+      }
+    };
+
+    worker.onerror = (err) => {
+      for (const entry of pendingRef.current.values()) {
+        entry.reject(new Error(err.message || 'Worker error'));
+      }
+      pendingRef.current.clear();
+    };
+
+    let cancelled = false;
+
+    void enqueue(async () => {
+      await callWorker({ type: 'init', clientId: identity.clientId });
+      const persisted = await loadRoomState(roomId);
+      if (persisted.snapshot && persisted.snapshot.byteLength > 0) {
+        await callWorker({ type: 'applyDelta', delta: persisted.snapshot });
+      }
+      for (const delta of persisted.deltas) {
+        if (delta.byteLength > 0) {
+          await callWorker({ type: 'applyDelta', delta });
+        }
+      }
+      const [textRes, statsRes] = await Promise.all([
+        callWorker<Extract<WorkerResponse, { type: 'getText' }>>({ type: 'getText' }),
+        callWorker<Extract<WorkerResponse, { type: 'getStats' }>>({ type: 'getStats' }),
+      ]);
+      if (!cancelled) {
+        setInitialText(textRes.text);
+        setPreviewText(textRes.text);
+        setStats(statsRes.stats);
+        setReady(true);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      void callWorker({ type: 'destroy' }).catch(() => undefined);
+      worker.terminate();
+      workerRef.current = null;
+      pendingRef.current.clear();
+    };
+  }, [callWorker, enqueue, identity.clientId, roomId]);
+
+  useEffect(() => {
+    if (!ready) {
+      return;
+    }
+
+    const transport = new P2PTransport({
+      roomId,
+      peerId: identity.peerId,
+      mode: transportMode,
+      signalingUrl: transportMode === 'webrtc' ? readSignalingUrl() : undefined,
+      sync: {
+        getStateVector: () =>
+          enqueue(async () => {
+            const res = await callWorker<Extract<WorkerResponse, { type: 'getStateVector' }>>({
+              type: 'getStateVector',
+            });
+            return res.stateVector;
+          }),
+        getDeltaForStateVector: (remoteStateVector) =>
+          enqueue(async () => {
+            const res = await callWorker<Extract<WorkerResponse, { type: 'getDeltaForStateVector' }>>({
+              type: 'getDeltaForStateVector',
+              stateVector: remoteStateVector,
+            });
+            return res.delta;
+          }),
+        applyDelta: (delta) =>
+          enqueue(async () => {
+            const res = await callWorker<Extract<WorkerResponse, { type: 'applyDelta' }>>({
+              type: 'applyDelta',
+              delta,
+            });
+            if (res.integrated > 0) {
+              await persistAndCompact(delta);
+            }
+            await refreshStatsAndText(true);
+            return res.integrated;
+          }),
+      },
+      onPeersChange: (peers) => {
+        setConnectedPeers(peers);
+        setRemoteCursorsMap((prev) => {
+          const activeSet = new Set(peers);
+          const next: Record<string, RemotePeerCursor> = {};
+          for (const [id, cursor] of Object.entries(prev)) {
+            if (activeSet.has(id)) {
+              next[id] = cursor;
+            }
+          }
+          return next;
+        });
+      },
+      onStatusChange: (status) => {
+        setConnectionStatus(status);
+      },
+      onPresence: (peerId, payload) => {
+        if (!payload || typeof payload !== 'object') {
+          return;
+        }
+        const cursorVal = (payload as { cursor?: unknown }).cursor;
+        if (typeof cursorVal !== 'number' || !Number.isFinite(cursorVal)) {
+          return;
+        }
+        setRemoteCursorsMap((prev) => ({
+          ...prev,
+          [peerId]: {
+            peerId,
+            cursor: cursorVal,
+            color: colorForPeer(peerId),
+          },
+        }));
+      },
+    });
+
+    const unsubTraffic = transport.onTraffic((event) => {
+      setTrafficLog((prev) => [event, ...prev].slice(0, 30));
+    });
+
+    transport.setOffline(offline);
+    transport.setLatencyMs(latencyMs);
+    transport.setReorderEnabled(reorderEnabled);
+    transport.setDropRate(dropRate);
+
+    transportRef.current = transport;
+    transport.connect();
+
+    return () => {
+      unsubTraffic();
+      transport.disconnect();
+      transportRef.current = null;
+      setConnectedPeers([]);
+      setRemoteCursorsMap({});
+    };
+  }, [ready, roomId, identity.peerId, transportMode, callWorker, enqueue, persistAndCompact, refreshStatsAndText]);
+
+  const handleLocalChanges = useCallback(
+    (changes: LocalTextChange[]) => {
+      void enqueue(async () => {
+        let deltaOffset = 0;
+        for (const change of changes) {
+          const pos = change.fromA + deltaOffset;
+          const delLen = change.toA - change.fromA;
+          if (delLen > 0) {
+            const delRes = await callWorker<Extract<WorkerResponse, { type: 'localDelete' }>>({
+              type: 'localDelete',
+              index: pos,
+              len: delLen,
+            });
+            if (delRes.delta.byteLength > 0) {
+              transportRef.current?.broadcastDelta(delRes.delta);
+              await persistAndCompact(delRes.delta);
+            }
+          }
+          if (change.inserted.length > 0) {
+            const insRes = await callWorker<Extract<WorkerResponse, { type: 'localInsert' }>>({
+              type: 'localInsert',
+              index: pos,
+              text: change.inserted,
+            });
+            if (insRes.delta.byteLength > 0) {
+              transportRef.current?.broadcastDelta(insRes.delta);
+              await persistAndCompact(insRes.delta);
+            }
+          }
+          deltaOffset += change.inserted.length - delLen;
+        }
+        await refreshStatsAndText(false);
+      });
+    },
+    [callWorker, enqueue, persistAndCompact, refreshStatsAndText],
+  );
+
+  const handleCursorChange = useCallback((offset: number) => {
+    const now = performance.now();
+    if (now - lastCursorSentRef.current < 40) {
+      return;
+    }
+    lastCursorSentRef.current = now;
+    transportRef.current?.broadcastPresence({ cursor: offset });
+  }, []);
+
+  const handleCopyLink = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  }, []);
+
+  const handleToggleOffline = useCallback(() => {
+    setOffline((prev) => {
+      const next = !prev;
+      transportRef.current?.setOffline(next);
+      return next;
+    });
+  }, []);
+
+  const handleLatencyChange = useCallback((ms: number) => {
+    setLatencyMs(ms);
+    transportRef.current?.setLatencyMs(ms);
+  }, []);
+
+  const handleToggleReorder = useCallback(() => {
+    setReorderEnabled((prev) => {
+      const next = !prev;
+      transportRef.current?.setReorderEnabled(next);
+      return next;
+    });
+  }, []);
+
+  const handleDropRateChange = useCallback((rate: number) => {
+    setDropRate(rate);
+    transportRef.current?.setDropRate(rate);
+  }, []);
+
+  const handleForceResync = useCallback(() => {
+    void transportRef.current?.syncAllPeers();
+  }, []);
+
+  const remotePeers = useMemo(() => Object.values(remoteCursorsMap), [remoteCursorsMap]);
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-left">
+          <div className="brand">
+            <span className="brand-dot" />
+            <span>CRDT Studio</span>
+          </div>
+          <div className="room-chip">
+            <span>room</span>
+            <strong>{roomId}</strong>
+          </div>
+          <button type="button" className="btn" onClick={() => void handleCopyLink()}>
+            {copied ? 'Copied!' : 'Copy Room Link'}
+          </button>
+        </div>
+
+        <div className="topbar-right">
+          <button
+            type="button"
+            className={`btn ${showPreview ? 'btn-active' : ''}`}
+            onClick={() => setShowPreview((v) => !v)}
+          >
+            Preview
+          </button>
+          <button
+            type="button"
+            className={`btn ${showInspector ? 'btn-active' : ''}`}
+            onClick={() => setShowInspector((v) => !v)}
+          >
+            Inspector
+          </button>
+        </div>
+      </header>
+
+      <main className="workspace">
+        <div className="editor-area">
+          {ready ? (
+            <EditorPane
+              ref={editorRef}
+              initialText={initialText}
+              remotePeers={remotePeers}
+              onLocalChanges={handleLocalChanges}
+              onCursorChange={handleCursorChange}
+            />
+          ) : (
+            <div className="loading-banner">Initializing WASM CRDT engine &amp; IndexedDB...</div>
+          )}
+
+          {showPreview && <MarkdownPreview text={previewText} />}
+        </div>
+
+        <InspectorPanel
+          open={showInspector}
+          transportMode={transportMode}
+          onModeChange={setTransportMode}
+          connectionStatus={connectionStatus}
+          connectedPeers={connectedPeers}
+          offline={offline}
+          onToggleOffline={handleToggleOffline}
+          latencyMs={latencyMs}
+          onLatencyChange={handleLatencyChange}
+          reorderEnabled={reorderEnabled}
+          onToggleReorder={handleToggleReorder}
+          dropRate={dropRate}
+          onDropRateChange={handleDropRateChange}
+          onForceResync={handleForceResync}
+          stats={stats}
+          trafficLog={trafficLog}
+        />
+      </main>
+    </div>
+  );
+}
