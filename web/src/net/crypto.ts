@@ -47,9 +47,14 @@ export async function importKeyBase64Url(b64url: string): Promise<CryptoKey | nu
   }
 }
 
-export async function getOrCreateRoomKeyFromHash(): Promise<CryptoKey | null> {
+export type RoomKeyStatus = 'active' | 'insecure-context' | 'missing-or-invalid';
+
+export async function getOrCreateRoomKeyStateFromHash(): Promise<{
+  key: CryptoKey | null;
+  status: RoomKeyStatus;
+}> {
   if (typeof crypto === 'undefined' || !crypto.subtle) {
-    return null;
+    return { key: null, status: 'insecure-context' };
   }
   const url = new URL(window.location.href);
   const hashRaw = url.hash.startsWith('#') ? url.hash.slice(1) : url.hash;
@@ -57,7 +62,8 @@ export async function getOrCreateRoomKeyFromHash(): Promise<CryptoKey | null> {
   const existing = hashParams.get('key')?.trim();
 
   if (existing) {
-    return importKeyBase64Url(existing);
+    const imported = await importKeyBase64Url(existing);
+    return { key: imported, status: imported ? 'active' : 'missing-or-invalid' };
   }
 
   const key = await generateRoomKey();
@@ -65,6 +71,11 @@ export async function getOrCreateRoomKeyFromHash(): Promise<CryptoKey | null> {
   hashParams.set('key', encoded);
   url.hash = `#${hashParams.toString()}`;
   window.history.replaceState(null, '', url.toString());
+  return { key, status: 'active' };
+}
+
+export async function getOrCreateRoomKeyFromHash(): Promise<CryptoKey | null> {
+  const { key } = await getOrCreateRoomKeyStateFromHash();
   return key;
 }
 
