@@ -1,3 +1,5 @@
+import { decryptFramePayload, encryptFramePayload } from './crypto';
+
 export const FRAME_STATE_VECTOR = 0x01;
 export const FRAME_DELTA = 0x02;
 export const FRAME_PRESENCE = 0x03;
@@ -26,6 +28,7 @@ export interface TransportOptions {
   signalingUrl?: string;
   mode?: TransportMode;
   iceServers?: RTCIceServer[];
+  cryptoKey?: CryptoKey | null;
   onPresence?: (peerId: string, payload: unknown) => void;
   onPeersChange?: (peers: string[]) => void;
   onStatusChange?: (status: 'disconnected' | 'connecting' | 'connected') => void;
@@ -142,6 +145,7 @@ export class P2PTransport {
   private readonly signalingUrl?: string;
   private readonly mode: TransportMode;
   private readonly iceServers: RTCIceServer[];
+  private readonly cryptoKey: CryptoKey | null;
   private readonly onPresence?: (peerId: string, payload: unknown) => void;
   private readonly onPeersChange?: (peers: string[]) => void;
   private readonly onStatusChange?: (status: 'disconnected' | 'connecting' | 'connected') => void;
@@ -167,6 +171,7 @@ export class P2PTransport {
     this.signalingUrl = options.signalingUrl;
     this.mode = options.mode ?? 'auto';
     this.iceServers = options.iceServers ?? buildIceServersFromEnv();
+    this.cryptoKey = options.cryptoKey ?? null;
     this.onPresence = options.onPresence;
     this.onPeersChange = options.onPeersChange;
     this.onStatusChange = options.onStatusChange;
@@ -258,14 +263,26 @@ export class P2PTransport {
     if (delta.byteLength === 0) {
       return;
     }
-    const frame = encodeFrame(FRAME_DELTA, delta);
-    this.sendFrameToAll(frame, 'delta', true);
+    void this.encryptAndSendAll(FRAME_DELTA, delta, 'delta', true);
   }
 
   broadcastPresence(payload: unknown): void {
     const jsonBytes = textEncoder.encode(JSON.stringify(payload));
-    const frame = encodeFrame(FRAME_PRESENCE, jsonBytes);
-    this.sendFrameToAll(frame, 'presence', false);
+    void this.encryptAndSendAll(FRAME_PRESENCE, jsonBytes, 'presence', false);
+  }
+
+  private async encryptAndSendAll(
+    tag: number,
+    payload: Uint8Array,
+    kind: FrameKind,
+    reliable: boolean,
+  ): Promise<void> {
+    const body = this.cryptoKey ? await encryptFramePayload(this.cryptoKey, payload) : payload;
+    if (this.closed) {
+      return;
+    }
+    const frame = encodeFrame(tag, body);
+    this.sendFrameToAll(frame, kind, reliable);
   }
 
   async syncAllPeers(): Promise<void> {
@@ -623,6 +640,10 @@ export class P2PTransport {
   }
 
   private handleInboundRaw(peerId: string, frame: Uint8Array): void {
+    void this.processInboundRaw(peerId, frame);
+  }
+
+  private async processInboundRaw(peerId: string, frame: Uint8Array): Promise<void> {
     if (this.offline || this.closed || frame.byteLength === 0) {
       return;
     }
@@ -631,13 +652,21 @@ export class P2PTransport {
     if (!kind) {
       return;
     }
-    const payload = frame.subarray(1);
+    const rawPayload = frame.subarray(1);
     this.emitTraffic('in', kind, frame.byteLength, peerId);
 
     if (tag === FRAME_STATE_VECTOR) {
-      void this.handleInboundStateVector(peerId, payload);
-    } else if (tag === FRAME_DELTA) {
-      void this.sync.applyDelta(payload);
+      await this.handleInboundStateVector(peerId, rawPayload);
+      return;
+    }
+
+    const payload = this.cryptoKey ? await decryptFramePayload(this.cryptoKey, rawPayload) : rawPayload;
+    if (!payload || this.closed || this.offline) {
+      return;
+    }
+
+    if (tag === FRAME_DELTA) {
+      await this.sync.applyDelta(payload);
     } else if (tag === FRAME_PRESENCE) {
       try {
         const parsed = JSON.parse(textDecoder.decode(payload)) as unknown;
@@ -650,10 +679,14 @@ export class P2PTransport {
 
   private async handleInboundStateVector(peerId: string, remoteSv: Uint8Array): Promise<void> {
     const delta = await this.sync.getDeltaForStateVector(remoteSv);
-    if (delta.byteLength === 0) {
+    if (delta.byteLength === 0 || this.closed) {
       return;
     }
-    const frame = encodeFrame(FRAME_DELTA, delta);
+    const body = this.cryptoKey ? await encryptFramePayload(this.cryptoKey, delta) : delta;
+    if (this.closed) {
+      return;
+    }
+    const frame = encodeFrame(FRAME_DELTA, body);
     this.sendFrameToPeer(peerId, frame, 'delta', true);
   }
 }
