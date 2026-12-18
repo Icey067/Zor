@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  engine:
+    name: C++20 Engine Fuzz & Unit Tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        compiler:
+          - { cxx: g++, cc: gcc }
+          - { cxx: clang++, cc: clang }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install compilers & CMake
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ clang cmake
+
+      - name: Configure, build, and run tests (${{ matrix.compiler.cxx }})
+        env:
+          CC: ${{ matrix.compiler.cc }}
+          CXX: ${{ matrix.compiler.cxx }}
+        run: |
+          cmake -S engine -B engine/build-${{ matrix.compiler.cxx }} -DCMAKE_CXX_FLAGS="-Wall -Wextra -Werror"
+          cmake --build engine/build-${{ matrix.compiler.cxx }}
+          ctest --test-dir engine/build-${{ matrix.compiler.cxx }} --output-on-failure
+
+  wasm:
+    name: Emscripten WASM Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Build WASM module
+        run: |
+          chmod +x ./engine/build_wasm.sh
+          ./engine/build_wasm.sh
+          test -s web/src/worker/wasm/crdt_engine.wasm
+          ls -lh web/src/worker/wasm/crdt_engine.wasm
+
+  web-and-signaling:
+    name: Web & Signaling Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Typecheck & build signaling/
+        working-directory: signaling
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+      - name: Typecheck & build web/
+        working-directory: web
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
