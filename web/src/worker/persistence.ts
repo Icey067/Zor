@@ -1,3 +1,5 @@
+import { decryptFramePayload, encryptFramePayload } from '../net/crypto';
+
 const DB_NAME = 'crdt-studio-db';
 const DB_VERSION = 1;
 const STORE_OPS = 'ops';
@@ -108,17 +110,22 @@ function deleteOpsForRoomInTx(opsStore: IDBObjectStore, roomId: string): Promise
   });
 }
 
-export async function appendDelta(roomId: string, bytes: Uint8Array): Promise<AppendDeltaResult> {
+export async function appendDelta(
+  roomId: string,
+  bytes: Uint8Array,
+  cryptoKey?: CryptoKey | null,
+): Promise<AppendDeltaResult> {
   if (bytes.byteLength === 0) {
     return { opCount: 0, shouldCompact: false };
   }
+  const storedBytes = cryptoKey ? await encryptFramePayload(cryptoKey, bytes) : bytes.slice();
   const db = await openDatabase();
   const tx = db.transaction(STORE_OPS, 'readwrite');
   const opsStore = tx.objectStore(STORE_OPS);
 
   const record: OpRecord = {
     roomId,
-    bytes: bytes.slice(),
+    bytes: storedBytes,
     createdAt: Date.now(),
   };
   await requestToPromise(opsStore.add(record));
@@ -131,7 +138,10 @@ export async function appendDelta(roomId: string, bytes: Uint8Array): Promise<Ap
   };
 }
 
-export async function loadRoomState(roomId: string): Promise<RoomPersistedState> {
+export async function loadRoomState(
+  roomId: string,
+  cryptoKey?: CryptoKey | null,
+): Promise<RoomPersistedState> {
   const db = await openDatabase();
   const tx = db.transaction([STORE_SNAPSHOTS, STORE_OPS], 'readonly');
   const snapshotsStore = tx.objectStore(STORE_SNAPSHOTS);
@@ -145,12 +155,32 @@ export async function loadRoomState(roomId: string): Promise<RoomPersistedState>
   ]);
   await transactionDone(tx);
 
-  const snapshot = snapshotRec ? new Uint8Array(snapshotRec.bytes) : null;
-  const deltas = opRecords.map((rec) => new Uint8Array(rec.bytes));
+  let snapshot: Uint8Array | null = snapshotRec ? new Uint8Array(snapshotRec.bytes) : null;
+  if (snapshot && cryptoKey) {
+    snapshot = await decryptFramePayload(cryptoKey, snapshot);
+  }
+
+  const deltas: Uint8Array[] = [];
+  for (const rec of opRecords) {
+    const raw = new Uint8Array(rec.bytes);
+    if (cryptoKey) {
+      const dec = await decryptFramePayload(cryptoKey, raw);
+      if (dec) {
+        deltas.push(dec);
+      }
+    } else {
+      deltas.push(raw);
+    }
+  }
   return { snapshot, deltas };
 }
 
-export async function saveSnapshot(roomId: string, snapshotBytes: Uint8Array): Promise<void> {
+export async function saveSnapshot(
+  roomId: string,
+  snapshotBytes: Uint8Array,
+  cryptoKey?: CryptoKey | null,
+): Promise<void> {
+  const storedBytes = cryptoKey ? await encryptFramePayload(cryptoKey, snapshotBytes) : snapshotBytes.slice();
   const db = await openDatabase();
   const tx = db.transaction([STORE_SNAPSHOTS, STORE_OPS], 'readwrite');
   const snapshotsStore = tx.objectStore(STORE_SNAPSHOTS);
@@ -158,7 +188,7 @@ export async function saveSnapshot(roomId: string, snapshotBytes: Uint8Array): P
 
   const record: SnapshotRecord = {
     roomId,
-    bytes: snapshotBytes.slice(),
+    bytes: storedBytes,
     updatedAt: Date.now(),
   };
   snapshotsStore.put(record);
