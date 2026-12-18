@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getOrCreateRoomKeyFromHash } from '../net/crypto';
+import { getOrCreateRoomKeyStateFromHash, type RoomKeyStatus } from '../net/crypto';
 import { P2PTransport, type TrafficEvent, type TransportMode } from '../net/transport';
 import type { DocStats, WorkerRequest, WorkerResponse } from '../worker/crdt.worker';
 import { appendDelta, loadRoomState, saveSnapshot } from '../worker/persistence';
@@ -60,8 +60,19 @@ function readSignalingUrl(): string {
   return meta.env?.VITE_SIGNALING_URL?.trim() || 'ws://localhost:8080';
 }
 
+function readInitialTransportConfig(): { mode: TransportMode; wsRelayUrl?: string } {
+  const params = new URLSearchParams(window.location.search);
+  const modeParam = params.get('mode')?.trim();
+  const wsParam = params.get('ws')?.trim() || undefined;
+  if (modeParam === 'ws-relay' || modeParam === 'webrtc' || modeParam === 'broadcast') {
+    return { mode: modeParam, wsRelayUrl: wsParam };
+  }
+  return { mode: 'broadcast', wsRelayUrl: wsParam };
+}
+
 export function App() {
   const [roomId] = useState<string>(() => getOrCreateRoomId());
+  const initialTransport = useMemo(() => readInitialTransportConfig(), []);
   const identity = useMemo(() => generateIdentity(), []);
 
   const [ready, setReady] = useState(false);
@@ -71,7 +82,7 @@ export function App() {
   const [showInspector, setShowInspector] = useState(true);
   const [copied, setCopied] = useState(false);
 
-  const [transportMode, setTransportMode] = useState<TransportMode>('broadcast');
+  const [transportMode, setTransportMode] = useState<TransportMode>(initialTransport.mode);
   const [connectionStatus, setConnectionStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
   const [connectedPeers, setConnectedPeers] = useState<string[]>([]);
   const [offline, setOffline] = useState(false);
@@ -83,6 +94,8 @@ export function App() {
   const [trafficLog, setTrafficLog] = useState<TrafficEvent[]>([]);
   const [remoteCursorsMap, setRemoteCursorsMap] = useState<Record<string, RemotePeerCursor>>({});
   const [cryptoKey, setCryptoKey] = useState<CryptoKey | null>(null);
+  const [roomKeyStatus, setRoomKeyStatus] = useState<RoomKeyStatus>('active');
+  const [decryptFailures, setDecryptFailures] = useState(0);
 
   const editorRef = useRef<EditorPaneHandle | null>(null);
   const workerRef = useRef<Worker | null>(null);
@@ -184,13 +197,17 @@ export function App() {
     let cancelled = false;
 
     void enqueue(async () => {
-      const roomKey = await getOrCreateRoomKeyFromHash();
+      const { key: roomKey, status } = await getOrCreateRoomKeyStateFromHash();
       cryptoKeyRef.current = roomKey;
       if (!cancelled) {
         setCryptoKey(roomKey);
+        setRoomKeyStatus(status);
       }
       await callWorker({ type: 'init', clientId: identity.clientId });
       const persisted = await loadRoomState(roomId, roomKey);
+      if (!cancelled && persisted.decryptFailures > 0) {
+        setDecryptFailures((prev) => prev + persisted.decryptFailures);
+      }
       if (persisted.snapshot && persisted.snapshot.byteLength > 0) {
         await callWorker({ type: 'applyDelta', delta: persisted.snapshot });
       }
@@ -230,7 +247,11 @@ export function App() {
       peerId: identity.peerId,
       mode: transportMode,
       signalingUrl: transportMode === 'webrtc' ? readSignalingUrl() : undefined,
+      wsRelayUrl: initialTransport.wsRelayUrl,
       cryptoKey,
+      onDecryptError: () => {
+        setDecryptFailures((prev) => prev + 1);
+      },
       sync: {
         getStateVector: () =>
           enqueue(async () => {
@@ -497,7 +518,9 @@ export function App() {
           onForceResync={handleForceResync}
           stats={stats}
           trafficLog={trafficLog}
-          e2eeActive={cryptoKey !== null}
+          roomKeyStatus={roomKeyStatus}
+          decryptFailures={decryptFailures}
+          hasWsRelay={Boolean(initialTransport.wsRelayUrl)}
         />
       </main>
     </div>
