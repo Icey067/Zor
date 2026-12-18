@@ -127,6 +127,10 @@ public:
             if (o_left < left_idx) {
                 break;
             }
+            if (o_left > left_idx) {
+                insert_pos = i + 1;
+                continue;
+            }
             if (o_left == left_idx) {
                 if (o->id.client_id < op.id.client_id) {
                     insert_pos = i + 1;

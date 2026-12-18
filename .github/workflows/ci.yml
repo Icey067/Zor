@@ -71,9 +71,16 @@ jobs:
           npm run build --workspace=@zorv/core
           npm run build --workspace=@zorv/codemirror
           npm run build --workspace=@zorv/cli
+          npm run build --workspace=@zorv/mcp
+          npm run build --workspace=@zorv/adapters
 
       - name: Typecheck all workspace packages & web/
         run: npm run typecheck
+
+      - name: Run @zorv/core and web/ tests
+        run: |
+          npm run test --workspace=@zorv/core
+          npm run test --workspace=crdt-studio-web
 
       - name: Build web/
         run: npm run build --workspace=crdt-studio-web
@@ -84,3 +91,29 @@ jobs:
           npm ci
           npx tsc --noEmit
           npm run build
+
+  bindings:
+    name: Python & Go Native Bindings
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Build libzorv.so
+        run: |
+          chmod +x ./bindings/build_lib.sh
+          ./bindings/build_lib.sh
+
+      - name: Run Python ctypes convergence test
+        run: python3 bindings/python/test_convergence.py
+
+      - name: Run Go cgo convergence test
+        working-directory: bindings/go
+        run: go test -v ./...

@@ -507,6 +507,95 @@ void test_compact_snapshot_pruning(TestRunner& tr) {
     CHECK(tr, ms.prune_missing(restored) == 1);
 }
 
+void test_fuzz_undo_and_list_convergence(TestRunner& tr) {
+    std::mt19937_64 rng(0x5A07F00DULL);
+    constexpr size_t kPeers = 3;
+    constexpr size_t kSteps = 600;
+
+    std::vector<std::unique_ptr<YataDoc>> docs;
+    std::vector<std::unique_ptr<crdt::UndoManager>> undos;
+    std::vector<crdt::ZorvList> lists;
+    for (size_t i = 0; i < kPeers; ++i) {
+        docs.push_back(std::make_unique<YataDoc>(static_cast<uint64_t>(i + 1)));
+        undos.push_back(std::make_unique<crdt::UndoManager>(*docs.back()));
+        lists.emplace_back(static_cast<uint64_t>(i + 1));
+    }
+
+    std::vector<Operation> all_doc_ops;
+    std::vector<crdt::ListOp> all_list_ops;
+
+    for (size_t step = 0; step < kSteps; ++step) {
+        size_t p = static_cast<size_t>(rng() % kPeers);
+        size_t action = static_cast<size_t>(rng() % 100);
+        size_t active = docs[p]->get_stats().active_chars;
+
+        if (action < 55 || active == 0) {
+            size_t idx = active == 0 ? 0 : static_cast<size_t>(rng() % (active + 1));
+            std::string txt(1, static_cast<char>('a' + static_cast<int>(rng() % 26)));
+            all_doc_ops.push_back(undos[p]->local_insert(idx, txt));
+        } else if (action < 75) {
+            size_t idx = static_cast<size_t>(rng() % active);
+            auto dels = undos[p]->local_delete(idx, 1);
+            for (const auto& d : dels) {
+                all_doc_ops.push_back(d);
+            }
+        } else if (action < 90 && undos[p]->can_undo()) {
+            auto uops = undos[p]->undo();
+            for (const auto& u : uops) {
+                all_doc_ops.push_back(u);
+            }
+        } else if (undos[p]->can_redo()) {
+            auto rops = undos[p]->redo();
+            for (const auto& r : rops) {
+                all_doc_ops.push_back(r);
+            }
+        }
+
+        size_t list_len = lists[p].size();
+        if (list_len == 0 || (rng() % 100) < 75) {
+            size_t idx = list_len == 0 ? 0 : static_cast<size_t>(rng() % (list_len + 1));
+            all_list_ops.push_back(lists[p].insert(idx, "item_" + std::to_string(step)));
+        } else {
+            size_t idx = static_cast<size_t>(rng() % list_len);
+            auto del = lists[p].erase(idx);
+            if (del.has_value()) {
+                all_list_ops.push_back(*del);
+            }
+        }
+
+        if ((step % 40) == 0) {
+            for (const auto& op : all_doc_ops) {
+                for (size_t q = 0; q < kPeers; ++q) {
+                    docs[q]->integrate(op);
+                }
+            }
+            for (const auto& lop : all_list_ops) {
+                for (size_t q = 0; q < kPeers; ++q) {
+                    lists[q].integrate(lop);
+                }
+            }
+        }
+    }
+
+    for (const auto& op : all_doc_ops) {
+        for (size_t q = 0; q < kPeers; ++q) {
+            docs[q]->integrate(op);
+        }
+    }
+    for (const auto& lop : all_list_ops) {
+        for (size_t q = 0; q < kPeers; ++q) {
+            lists[q].integrate(lop);
+        }
+    }
+
+    const std::string ref_doc = docs[0]->get_text();
+    const auto ref_list = lists[0].items();
+    for (size_t q = 1; q < kPeers; ++q) {
+        CHECK(tr, docs[q]->get_text() == ref_doc);
+        CHECK(tr, lists[q].items() == ref_list);
+    }
+}
+
 }
 
 int main() {
@@ -523,6 +612,7 @@ int main() {
     tr.run("zorv_map_and_list", [&] { test_zorv_map_and_list(tr); });
     tr.run("rich_text_marks", [&] { test_rich_text_marks(tr); });
     tr.run("compact_snapshot_pruning", [&] { test_compact_snapshot_pruning(tr); });
+    tr.run("fuzz_undo_and_list_convergence", [&] { test_fuzz_undo_and_list_convergence(tr); });
 
     auto end = std::chrono::steady_clock::now();
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();

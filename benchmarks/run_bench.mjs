@@ -163,6 +163,7 @@ function runTraceAWasm() {
     opsPerSec: N / (elapsedMs / 1000),
     structBytesPerChar: structBytes / N,
     allocBytesPerChar: allocBytes / N,
+    wasmInitialBytes: memBefore,
     wireBytes: fullDelta.byteLength,
     p99Ms: percentile(latencies, 0.99),
     elapsedMs,
@@ -198,6 +199,7 @@ function runTraceAYjs() {
     opsPerSec: N / (elapsedMs / 1000),
     structBytesPerChar: wireBytes / N,
     allocBytesPerChar: heapDelta / N,
+    wasmInitialBytes: 0,
     wireBytes,
     p99Ms: percentile(latencies, 0.99),
     elapsedMs,
@@ -242,6 +244,7 @@ function runTraceBWasm() {
     opsPerSec: N / (elapsedMs / 1000),
     structBytesPerChar: structBytes / Math.max(1, currentLen),
     allocBytesPerChar: allocBytes / Math.max(1, currentLen),
+    wasmInitialBytes: memBefore,
     wireBytes: fullDelta.byteLength,
     p99Ms: percentile(insertLatencies, 0.99),
     elapsedMs,
@@ -286,6 +289,7 @@ function runTraceBYjs() {
     opsPerSec: N / (elapsedMs / 1000),
     structBytesPerChar: wireBytes / Math.max(1, currentLen),
     allocBytesPerChar: heapDelta / Math.max(1, currentLen),
+    wasmInitialBytes: 0,
     wireBytes,
     p99Ms: percentile(insertLatencies, 0.99),
     elapsedMs,
@@ -372,6 +376,7 @@ function runTraceCWasm() {
     opsPerSec: (OPS_PER_PEER * 2) / (elapsedMs / 1000),
     structBytesPerChar: structBytes / Math.max(1, t1.length),
     allocBytesPerChar: allocBytes / Math.max(1, t1.length),
+    wasmInitialBytes: memBefore,
     wireBytes: delta1to2.byteLength + delta2to1.byteLength,
     p99Ms: percentile(insertLatencies, 0.99),
     elapsedMs,
@@ -425,6 +430,7 @@ function runTraceCYjs() {
     opsPerSec: (OPS_PER_PEER * 2) / (elapsedMs / 1000),
     structBytesPerChar: wireBytes / Math.max(1, finalLen),
     allocBytesPerChar: heapDelta / Math.max(1, finalLen),
+    wasmInitialBytes: 0,
     wireBytes,
     p99Ms: percentile(insertLatencies, 0.99),
     elapsedMs,
@@ -452,23 +458,26 @@ const rows = [
 ];
 
 const mdLines = [
-  '| Trace | Engine | Ops/sec | Structural (B/char) | Allocated Mem (B/char) | Binary Delta Wire Size (bytes) | p99 Local Insert Latency (ms) |',
+  '| Trace | Engine | Ops/sec | Structural Est. (B/char) | Allocated Mem Growth (B/char) | Binary Delta Wire Size (bytes) | p99 Local Insert Latency (ms) |',
   '| --- | --- | ---: | ---: | ---: | ---: | ---: |',
 ];
 
 const csvLines = [
-  'trace,engine,ops_per_sec,struct_bytes_per_char,alloc_bytes_per_char,wire_bytes,p99_insert_ms,elapsed_ms',
+  'trace,engine,ops_per_sec,struct_bytes_per_char,alloc_bytes_per_char,wasm_initial_bytes,wire_bytes,p99_insert_ms,elapsed_ms',
 ];
 
 for (const r of rows) {
   const ops = Math.round(r.opsPerSec).toLocaleString('en-US');
   const sbpc = r.structBytesPerChar.toFixed(2);
-  const abpc = r.allocBytesPerChar.toFixed(2);
+  const abpc =
+    r.wasmInitialBytes > 0
+      ? `${r.allocBytesPerChar.toFixed(2)} (+${(r.wasmInitialBytes / (1024 * 1024)).toFixed(0)} MiB base)`
+      : r.allocBytesPerChar.toFixed(2);
   const wire = r.wireBytes.toLocaleString('en-US');
   const p99 = r.p99Ms.toFixed(4);
   mdLines.push(`| ${r.trace} | ${r.engine} | ${ops} | ${sbpc} | ${abpc} | ${wire} | ${p99} |`);
   csvLines.push(
-    `"${r.trace}","${r.engine}",${r.opsPerSec.toFixed(2)},${r.structBytesPerChar.toFixed(4)},${r.allocBytesPerChar.toFixed(4)},${r.wireBytes},${r.p99Ms.toFixed(6)},${r.elapsedMs.toFixed(3)}`
+    `"${r.trace}","${r.engine}",${r.opsPerSec.toFixed(2)},${r.structBytesPerChar.toFixed(4)},${r.allocBytesPerChar.toFixed(4)},${r.wasmInitialBytes},${r.wireBytes},${r.p99Ms.toFixed(6)},${r.elapsedMs.toFixed(3)}`
   );
 }
 

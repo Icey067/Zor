@@ -109,15 +109,18 @@ Set the resulting `wss://...` signaling URL in the frontend connection settings 
 
 ## Benchmark Results
 
-Measured with `node benchmarks/run_bench.mjs` (Node.js v26.14.0, comparing the production `web/src/worker/wasm/crdt_engine.wasm` module against `yjs`):
+Measured with `node --expose-gc benchmarks/run_bench.mjs` (Node.js v26.14.0, comparing `web/src/worker/wasm/crdt_engine.wasm` with `-sINITIAL_MEMORY=2MB` against `yjs`):
 
-| Trace | Engine | Ops/sec | Memory (B/char) | Binary Delta Wire Size (bytes) | p99 Local Insert Latency (ms) |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Trace A: 50k Sequential Inserts | Zorv C++20 WASM | 880,126 | 1.00 | 50,008 | 0.0039 |
-| Trace A: 50k Sequential Inserts | Yjs (JS) | 232,021 | 31.54 | 50,018 | 0.0148 |
-| Trace B: 50k Random Inserts/Deletes | Zorv C++20 WASM | 568,687 | 226.90 | 481,462 | 0.0048 |
-| Trace B: 50k Random Inserts/Deletes | Yjs (JS) | 155,638 | 519.55 | 616,635 | 0.0218 |
-| Trace C: 2-Peer Anti-Entropy Merge (10k ops) | Zorv C++20 WASM | 797,339 | 177.85 | 94,764 | 0.0047 |
-| Trace C: 2-Peer Anti-Entropy Merge (10k ops) | Yjs (JS) | 629,065 | 964.10 | 129,063 | 0.0131 |
+- **Exact apples-to-apples metrics**: `Binary Delta Wire Size (bytes)` and `p99 Local Insert Latency (ms)`.
+- **Memory metrics**: `Structural Est. (B/char)` is an engine-reported estimate (Zorv uses `128 B/block + rawBytes`; Yjs uses `Y.encodeStateAsUpdate` bytes/char). `Allocated Mem Growth (B/char)` measures actual WASM linear memory page growth (with the active WASM base reservation noted) vs. Node `heapUsed` delta after `global.gc()`.
+
+| Trace | Engine | Ops/sec | Structural Est. (B/char) | Allocated Mem Growth (B/char) | Binary Delta Wire Size (bytes) | p99 Local Insert Latency (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Trace A: 50k Sequential Inserts | Zorv C++20 WASM | 637,750 | 1.00 | 27.53 (+2 MiB base) | 50,008 | 0.0041 |
+| Trace A: 50k Sequential Inserts | Yjs (JS) | 154,312 | 1.00 | 89.98 | 50,018 | 0.0166 |
+| Trace B: 50k Random Inserts/Deletes | Zorv C++20 WASM | 20,275 | 226.90 | 323.42 (+4 MiB base) | 481,462 | 0.0114 |
+| Trace B: 50k Random Inserts/Deletes | Yjs (JS) | 156,679 | 31.05 | 999.19 | 616,635 | 0.0247 |
+| Trace C: 2-Peer Anti-Entropy Merge (10k ops) | Zorv C++20 WASM | 680,420 | 177.85 | 0.00 (+24 MiB base) | 94,764 | 0.0047 |
+| Trace C: 2-Peer Anti-Entropy Merge (10k ops) | Yjs (JS) | 492,927 | 21.00 | 1427.41 | 129,063 | 0.0093 |
 
 Raw CSV data is stored in [benchmarks/results.csv](./benchmarks/results.csv).
