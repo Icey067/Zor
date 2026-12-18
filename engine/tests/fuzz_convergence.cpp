@@ -486,7 +486,7 @@ void test_compact_snapshot_pruning(TestRunner& tr) {
     CHECK(tr, doc.get_text() == "hello world");
     CHECK(tr, before.tombstone_chars == 10);
 
-    std::vector<uint8_t> snap = doc.compact_snapshot();
+    std::vector<uint8_t> snap = doc.compact_snapshot_at(doc.get_state_vector());
     YataDoc restored(2);
     CHECK(tr, restored.apply_compact_snapshot(snap));
 
@@ -495,6 +495,16 @@ void test_compact_snapshot_pruning(TestRunner& tr) {
     CHECK(tr, after.tombstone_chars == 0);
     CHECK(tr, after.active_chars == 11);
     CHECK(tr, restored.get_state_vector() == doc.get_state_vector());
+
+    YataDoc non_empty(3);
+    non_empty.local_insert(0, "existing");
+    CHECK(tr, !non_empty.apply_compact_snapshot(snap));
+    CHECK(tr, non_empty.get_text() == "existing");
+
+    crdt::MarkSet ms(1);
+    ms.add_mark(ItemId{1, 6}, ItemId{1, 15}, "strike", "true");
+    CHECK(tr, ms.resolve(restored).empty());
+    CHECK(tr, ms.prune_missing(restored) == 1);
 }
 
 }

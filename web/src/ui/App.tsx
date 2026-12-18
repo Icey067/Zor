@@ -152,12 +152,13 @@ export function App() {
       }
       const { shouldCompact } = await appendDelta(roomId, delta, cryptoKeyRef.current);
       if (shouldCompact) {
-        const snapRes = await callWorker<Extract<WorkerResponse, { type: 'getDeltaForStateVector' }>>({
+        // Local compaction preserves tombstones so offline peers can still anti-entropy merge.
+        const localSafeSnapshot = await callWorker<Extract<WorkerResponse, { type: 'getDeltaForStateVector' }>>({
           type: 'getDeltaForStateVector',
           stateVector: new Uint8Array(0),
         });
-        if (snapRes.delta.byteLength > 0) {
-          await saveSnapshot(roomId, snapRes.delta, cryptoKeyRef.current);
+        if (localSafeSnapshot.delta.byteLength > 0) {
+          await saveSnapshot(roomId, localSafeSnapshot.delta, cryptoKeyRef.current);
         }
       }
     },

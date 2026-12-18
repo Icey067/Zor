@@ -50,6 +50,7 @@ public:
     );
     std::vector<uint8_t> compact_snapshot() const;
     std::vector<uint8_t> compact_snapshot(const StateVector& frontier) const;
+    std::vector<uint8_t> compact_snapshot_at(const StateVector& safe_frontier) const;
     bool apply_compact_snapshot(std::span<const uint8_t> data);
 
 private:

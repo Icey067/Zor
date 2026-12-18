@@ -5,6 +5,7 @@ interface ClientSocket extends WebSocket {
   isAlive: boolean;
   roomId?: string;
   peerId?: string;
+  msgTimestamps?: number[];
 }
 
 interface JoinRoomMessage {
@@ -24,6 +25,18 @@ type InboundMessage = JoinRoomMessage | SignalMessage;
 
 const PORT = Number.parseInt(process.env.PORT ?? '8080', 10) || 8080;
 const HEARTBEAT_INTERVAL_MS = 30_000;
+const MAX_PAYLOAD_BYTES = 64 * 1024;
+const RATE_LIMIT_WINDOW_MS = 10_000;
+const RATE_LIMIT_MAX_MSGS = 60;
+
+function checkRateLimit(ws: ClientSocket): boolean {
+  const now = Date.now();
+  const cutoff = now - RATE_LIMIT_WINDOW_MS;
+  const timestamps = (ws.msgTimestamps ?? []).filter((t) => t > cutoff);
+  timestamps.push(now);
+  ws.msgTimestamps = timestamps;
+  return timestamps.length <= RATE_LIMIT_MAX_MSGS;
+}
 
 const rooms = new Map<string, Map<string, ClientSocket>>();
 
@@ -127,7 +140,7 @@ const server = createServer((req, res) => {
   res.end();
 });
 
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, maxPayload: MAX_PAYLOAD_BYTES });
 
 wss.on('connection', (rawWs) => {
   const ws = rawWs as ClientSocket;
@@ -146,6 +159,13 @@ wss.on('connection', (rawWs) => {
     }
     if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) {
       return;
+    }
+    if (parsed.type === 'join-room' || parsed.type === 'signal') {
+      if (!checkRateLimit(ws)) {
+        leaveCurrentRoom(ws);
+        ws.close(1008, 'Rate limit exceeded');
+        return;
+      }
     }
     if (parsed.type === 'join-room') {
       handleJoinRoom(ws, parsed);
@@ -183,3 +203,32 @@ wss.on('close', () => {
 server.listen(PORT, () => {
   console.log(`Signaling server listening on port ${PORT}`);
 });
+
+let shuttingDown = false;
+
+function gracefulShutdown(): void {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  clearInterval(heartbeat);
+
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING) {
+      client.close(1001, 'Server shutting down');
+    }
+  }
+
+  wss.close(() => {
+    server.close(() => {
+      process.exit(0);
+    });
+  });
+
+  setTimeout(() => {
+    process.exit(0);
+  }, 3000).unref();
+}
+
+process.on('SIGINT', gracefulShutdown);
+process.on('SIGTERM', gracefulShutdown);
