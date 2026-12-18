@@ -13,6 +13,7 @@ export type WorkerRequest =
   | { id?: number | string; type: 'getStats' }
   | { id?: number | string; type: 'undo' }
   | { id?: number | string; type: 'redo' }
+  | { id?: number | string; type: 'getUndoState' }
   | { id?: number | string; type: 'compactSnapshotAt'; stateVector: Uint8Array }
   | { id?: number | string; type: 'applyCompactSnapshot'; snapshot: Uint8Array }
   | { id?: number | string; type: 'serializeUndo' }
@@ -30,6 +31,7 @@ export type WorkerResponse =
   | { id?: number | string; type: 'getStats'; stats: DocStats }
   | { id?: number | string; type: 'undo'; delta: Uint8Array }
   | { id?: number | string; type: 'redo'; delta: Uint8Array }
+  | { id?: number | string; type: 'getUndoState'; canUndo: boolean; canRedo: boolean }
   | { id?: number | string; type: 'compactSnapshotAt'; snapshot: Uint8Array }
   | { id?: number | string; type: 'applyCompactSnapshot'; ok: boolean }
   | { id?: number | string; type: 'serializeUndo'; data: Uint8Array }
@@ -91,6 +93,10 @@ async function handleRequest(req: WorkerRequest): Promise<{ response: WorkerResp
     case 'redo': {
       const delta = requireDoc().redo();
       return { response: { id: req.id, type: 'redo', delta }, transfer: [delta.buffer] };
+    }
+    case 'getUndoState': {
+      const d = requireDoc();
+      return { response: { id: req.id, type: 'getUndoState', canUndo: d.canUndo(), canRedo: d.canRedo() } };
     }
     case 'compactSnapshotAt': {
       const snapshot = requireDoc().compactSnapshotAt(req.stateVector);
