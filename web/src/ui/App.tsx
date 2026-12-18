@@ -67,6 +67,13 @@ function readInitialTransportConfig(): { mode: TransportMode; wsRelayUrl?: strin
   if (modeParam === 'ws-relay' || modeParam === 'webrtc' || modeParam === 'broadcast') {
     return { mode: modeParam, wsRelayUrl: wsParam };
   }
+  const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
+  const configuredSignaling = meta.env?.VITE_SIGNALING_URL?.trim();
+  const isLocalhost =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  if (configuredSignaling && !isLocalhost) {
+    return { mode: 'webrtc', wsRelayUrl: wsParam };
+  }
   return { mode: 'broadcast', wsRelayUrl: wsParam };
 }
 
