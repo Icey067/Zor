@@ -402,6 +402,28 @@ export function App() {
     void transportRef.current?.syncAllPeers();
   }, []);
 
+  const handleUndo = useCallback(() => {
+    void enqueue(async () => {
+      const res = await callWorker<Extract<WorkerResponse, { type: 'undo' }>>({ type: 'undo' });
+      if (res.delta.byteLength > 0) {
+        transportRef.current?.broadcastDelta(res.delta);
+        await persistAndCompact(res.delta);
+        await refreshStatsAndText(true);
+      }
+    });
+  }, [callWorker, enqueue, persistAndCompact, refreshStatsAndText]);
+
+  const handleRedo = useCallback(() => {
+    void enqueue(async () => {
+      const res = await callWorker<Extract<WorkerResponse, { type: 'redo' }>>({ type: 'redo' });
+      if (res.delta.byteLength > 0) {
+        transportRef.current?.broadcastDelta(res.delta);
+        await persistAndCompact(res.delta);
+        await refreshStatsAndText(true);
+      }
+    });
+  }, [callWorker, enqueue, persistAndCompact, refreshStatsAndText]);
+
   const remotePeers = useMemo(() => Object.values(remoteCursorsMap), [remoteCursorsMap]);
 
   return (
@@ -448,6 +470,8 @@ export function App() {
               remotePeers={remotePeers}
               onLocalChanges={handleLocalChanges}
               onCursorChange={handleCursorChange}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
             />
           ) : (
             <div className="loading-banner">Initializing WASM CRDT engine &amp; IndexedDB...</div>

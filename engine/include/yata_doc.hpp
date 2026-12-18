@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -39,6 +40,17 @@ public:
 
     std::vector<Operation> collect_missing_inserts(const StateVector& remote_sv) const;
     std::vector<Operation> collect_deletes() const;
+
+    std::optional<size_t> index_of_item(ItemId id) const;
+    bool is_item_active(ItemId id) const;
+    std::vector<Operation> delete_by_item_range(
+        ItemId start,
+        uint32_t len,
+        std::vector<std::pair<ItemId, std::string>>* deleted_segments = nullptr
+    );
+    std::vector<uint8_t> compact_snapshot() const;
+    std::vector<uint8_t> compact_snapshot(const StateVector& frontier) const;
+    bool apply_compact_snapshot(std::span<const uint8_t> data);
 
 private:
     struct LeafNode;

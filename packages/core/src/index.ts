@@ -29,6 +29,12 @@ interface CrdtWasmModule {
   _doc_get_text(handle: number): number;
   _doc_get_text_ptr(handle: number): number;
   _doc_get_stats(handle: number, outStatsPtr: number): void;
+  _doc_undo(handle: number): number;
+  _doc_redo(handle: number): number;
+  _doc_can_undo(handle: number): number;
+  _doc_can_redo(handle: number): number;
+  _doc_compact_snapshot(handle: number): number;
+  _doc_apply_compact_snapshot(handle: number, dataPtr: number, len: number): number;
 }
 
 const textEncoder = new TextEncoder();
@@ -245,6 +251,51 @@ export class ZorvDoc {
     }
   }
 
+  undo(): Uint8Array {
+    const handle = this.ensureHandle();
+    const outLen = this.mod._doc_undo(handle);
+    return this.readOutBuffer(outLen);
+  }
+
+  redo(): Uint8Array {
+    const handle = this.ensureHandle();
+    const outLen = this.mod._doc_redo(handle);
+    return this.readOutBuffer(outLen);
+  }
+
+  canUndo(): boolean {
+    const handle = this.ensureHandle();
+    return this.mod._doc_can_undo(handle) !== 0;
+  }
+
+  canRedo(): boolean {
+    const handle = this.ensureHandle();
+    return this.mod._doc_can_redo(handle) !== 0;
+  }
+
+  compactSnapshot(): Uint8Array {
+    const handle = this.ensureHandle();
+    const outLen = this.mod._doc_compact_snapshot(handle);
+    return this.readOutBuffer(outLen);
+  }
+
+  applyCompactSnapshot(snapshot: Uint8Array): boolean {
+    const handle = this.ensureHandle();
+    if (snapshot.byteLength === 0) {
+      return false;
+    }
+    const ptr = this.mod._doc_alloc(snapshot.byteLength);
+    if (ptr === 0) {
+      throw new Error('WASM allocation failed');
+    }
+    try {
+      this.mod.HEAPU8.set(snapshot, ptr);
+      return this.mod._doc_apply_compact_snapshot(handle, ptr, snapshot.byteLength) !== 0;
+    } finally {
+      this.mod._doc_free(ptr);
+    }
+  }
+
   destroy(): void {
     if (this.handle !== 0) {
       this.mod._doc_destroy(this.handle);
@@ -262,6 +313,8 @@ export interface ZorvWorkerClient {
   encodeDelta(remoteSv?: Uint8Array): Promise<Uint8Array>;
   applyDelta(delta: Uint8Array): Promise<number>;
   getStats(): Promise<ZorvStats>;
+  undo(): Promise<Uint8Array>;
+  redo(): Promise<Uint8Array>;
   destroy(): Promise<void>;
   terminate(): void;
 }
@@ -326,6 +379,14 @@ export function createZorvWorkerClient(worker: Worker): ZorvWorkerClient {
     async getStats() {
       const res = await call<{ stats: ZorvStats }>({ type: 'getStats' });
       return res.stats;
+    },
+    async undo() {
+      const res = await call<{ delta: Uint8Array }>({ type: 'undo' });
+      return res.delta;
+    },
+    async redo() {
+      const res = await call<{ delta: Uint8Array }>({ type: 'redo' });
+      return res.delta;
     },
     async destroy() {
       await call({ type: 'destroy' });
