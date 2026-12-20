@@ -1,4 +1,4 @@
-# crdt-studio — Hard Constraints & Engineering Rules
+# crdt-studio - Hard Constraints & Engineering Rules
 
 All work in this repository MUST strictly adhere to the following non-negotiable constraints.
 
@@ -30,3 +30,5 @@ All work in this repository MUST strictly adhere to the following non-negotiable
 
 ## Verification Rule
 - **Phase Gate**: Do **not** move to the next phase until all builds and tests for the current phase pass and exit with status `0`.
+
+  
