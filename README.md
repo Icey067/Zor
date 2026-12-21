@@ -2,6 +2,7 @@
 
 Local-first peer-to-peer collaborative code and Markdown studio built on a custom C++20 YATA/Fugue-inspired CRDT engine compiled to WebAssembly.
 
+
 ## Architecture
 
 ```text
@@ -123,6 +124,9 @@ Measured with `node --expose-gc benchmarks/run_bench.mjs` (Node.js v26.14.0, com
 | Trace A: 50k Sequential Inserts | Yjs (JS) | 413,179 | 1.00 | 70.67 | 50,018 | 0.0075 |
 | Trace B: 50k Random Inserts/Deletes | Zorv C++20 WASM | 614,012 | 226.90 | 323.42 (+4 MiB base) | 481,462 | 0.0068 |
 | Trace B: 50k Random Inserts/Deletes | Yjs (JS) | 162,657 | 31.05 | 921.44 | 616,635 | 0.0207 |
+
+If you like this project, please star it. It will help this project to grow and reach ore people.
+
 | Trace C: 2-Peer Anti-Entropy Merge (10k ops) | Zorv C++20 WASM | 746,128 | 177.85 | 0.00 (+24 MiB base) | 94,764 | 0.0049 |
 | Trace C: 2-Peer Anti-Entropy Merge (10k ops) | Yjs (JS) | 446,694 | 21.00 | 1356.53 | 129,063 | 0.0124 |
 
