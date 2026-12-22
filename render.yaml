@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: zorv-signaling
+    runtime: node
+    rootDir: signaling
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MAX_ROOMS
+        value: "500"
+      - key: MAX_PEERS_PER_ROOM
+        value: "16"
+      - key: ALLOWED_ORIGINS
+        sync: false
